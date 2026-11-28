@@ -1,0 +1,1 @@
+Stream affected keys for eligible maintained joins when the right side changes, without changing persisted rows.

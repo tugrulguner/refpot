@@ -8,6 +8,47 @@ from refpot.sql import Database, SQLError
 
 
 class MaintainedSQLTests(unittest.TestCase):
+    def test_capacity_update_does_not_scan_unrelated_totals(self):
+        for mode in ("overlay", "modular"):
+            with self.subTest(mode=mode):
+                work = []
+                for size in (1, 128):
+                    with Database(mode=mode) as db:
+                        db.execute(
+                            "CREATE TABLE caps (id INTEGER PRIMARY KEY, seats INTEGER NOT NULL)"
+                        )
+                        db.execute(
+                            "CREATE TABLE bookings (id INTEGER PRIMARY KEY, seats INTEGER NOT NULL)"
+                        )
+                        with db.transaction():
+                            for key in range(1, size + 1):
+                                db.execute("INSERT INTO caps VALUES (?, 10)", (key,))
+                                db.execute("INSERT INTO bookings VALUES (?, 6)", (key,))
+                        db.execute(
+                            "CREATE MATERIALIZED VIEW totals AS SELECT id, SUM(seats) AS total FROM bookings GROUP BY id"
+                        )
+                        db.execute(
+                            "CREATE MATERIALIZED VIEW bad AS SELECT t.id FROM totals AS t JOIN caps AS c ON t.id = c.id WHERE t.total > c.seats"
+                        )
+                        db.execute("CREATE ASSERTION valid CHECK (NOT EXISTS (SELECT * FROM bad))")
+                        db.execute("BEGIN")
+                        before = db.stats()["maintenance_steps"]
+                        db.execute("UPDATE caps SET seats = 5 WHERE id = 1")
+                        first = db.stats()["maintenance_steps"] - before
+                        self.assertEqual(db.execute("SELECT * FROM bad").rows, ((1,),))
+                        before = db.stats()["maintenance_steps"]
+                        db.execute("DELETE FROM caps WHERE id = 1")
+                        second = db.stats()["maintenance_steps"] - before
+                        self.assertEqual(db.execute("SELECT * FROM bad").rows, ())
+                        db.execute("ROLLBACK")
+                        self.assertEqual(
+                            db.execute("SELECT seats FROM caps WHERE id = 1").rows, ((10,),)
+                        )
+                        work.append((first, second))
+                # Initial derivation still counts the prior join bag once.
+                self.assertLessEqual(work[1][0] - work[0][0], 127)
+                self.assertEqual(work[0][1], work[1][1])
+
     def test_capacity_join_does_not_scan_unrelated_rooms(self):
         for mode in ("overlay", "modular"):
             with self.subTest(mode=mode):

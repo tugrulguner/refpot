@@ -7,6 +7,21 @@ int main() {
     base.name="src"; base.op="source"; base.width=2;
     Definition source=base; // preserve existing base-definition construction
     Model model({source},{},Mode::Overlay);
+    for (auto mode:{Mode::Overlay,Mode::Modular}) {
+        Definition a=source,b=source,j;
+        a.name="a";b.name="b";
+        j.name="j";j.op="join";j.left="a";j.right="b";
+        Model keyed({a,b,j},{},mode);
+        keyed.apply({{"insert","a",{1,2}}, {"insert","b",{1,3}}});
+        keyed.prepare({{"update","a",{1,4}}, {"update","b",{1,5}}},false);
+        assert((keyed.preview().at("j")==Bag{{{1,4,1,5},1}}));
+        keyed.append({{"delete","a",{},1}, {"update","b",{1,8}}},false);
+        assert(keyed.preview().at("j").empty());
+        keyed.append({{"insert","a",{1,2}}, {"update","b",{1,3}}},false);
+        assert(keyed.prepared_changes().at("j").empty());
+        keyed.commit();
+        assert((keyed.bag("j")==Bag{{{1,2,1,3},1}}));
+    }
     model.apply({{"insert","src",{1,4},0},{"insert","src",{2,9},0}});
     Definition filter;
     filter.name="picked"; filter.op="filter"; filter.input="src";

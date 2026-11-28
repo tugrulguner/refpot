@@ -167,6 +167,34 @@ class Model {
         }
     }
 
+    // Emit the exact old/new join effects without a cross-product accumulator.
+    template<class Add>
+    bool stream_join_change(Candidate& c,const Definition& d,const Bag& dl,const Bag& dr,Add add) const {
+        // The existing right-side lookup already handles left-only changes.
+        // Right changes otherwise scan the left side of the join.
+        if(dr.empty()||d.left_key!=0||d.right_key!=0||!has_leading_key(d.left)||!has_leading_key(d.right))return false;
+        auto a=dl.begin(),b=dr.begin();
+        Row old,newer;
+        while(a!=dl.end()||b!=dr.end()) {
+            const I k=b==dr.end()||(a!=dl.end()&&a->first[0]<b->first[0])?a->first[0]:b->first[0];
+            auto previous=[&](auto& it,const auto& end,const Row* latest){
+                if(it==end||it->first[0]!=k)return latest;
+                const Row* prior=nullptr;
+                while(it!=end&&it->first[0]==k){maintenance_step(c.stats);if(it->second<0)prior=&it->first;++it;}
+                return prior;
+            };
+            const auto* x=source_row(c,d.left,k); const auto* y=source_row(c,d.right,k);
+            maintenance_step(c.stats,2,true);
+            const auto* px=previous(a,dl.end(),x); const auto* py=previous(b,dr.end(),y);
+            // Distinct keys are disjoint, so a wide cross-product accumulator is unnecessary.
+            auto join=[](Row& row,const Row* l,const Row* r){
+                row.clear(); if(l&&r){row.insert(row.end(),l->begin(),l->end());row.insert(row.end(),r->begin(),r->end());}
+            };
+            join(old,px,py);join(newer,x,y);
+            if(old!=newer){if(!old.empty())add(old,-1);if(!newer.empty())add(newer,1);}
+        }
+        return true;
+    }
     Bag derive_statement(Candidate& c, const Definition& d,
                          const std::map<std::string,Bag>& statement_delta) const {
         const auto& local=[&](const std::string& name)->const Bag& {
@@ -200,35 +228,37 @@ class Model {
         } else if(d.op=="union") {
             for(const auto& name:{d.left,d.right})for(const auto& x:local(name)){maintenance_step(c.stats);add(x.first,x.second);}
         } else if(d.op=="join") {
-            std::map<Row,__int128> wide;
-            auto pair=[&](const Row& a,I ac,const Row& b,I bc) {
-                maintenance_step(c.stats);
-                if(a[d.left_key]==b[d.right_key]) {
-                    Row row=a;row.insert(row.end(),b.begin(),b.end());
-                    if(!wide.count(row)&&wide.size()>=200000)throw std::length_error("derived delta limit exceeded");
-                    wide[row]+=static_cast<__int128>(ac)*bc;
-                }
-            };
-            // dL*newR + newL*dR - dL*dR: uses current candidate inputs,
-            // including simultaneous deletion and self-join cross terms exactly once.
-            const auto& left_delta=local(d.left);
-            if(!left_delta.empty()) {
-                const auto& right=defs_.at(index_.at(d.right));
-                // Only sources and groups guarantee a single unit-weight row per
-                // column-zero key. Look up newR, not just the committed right bag.
-                if(d.right_key==0&&(right.op=="source"||right.op=="group")) {
-                    for(const auto& a:left_delta) {
-                        maintenance_step(c.stats,1,true); // One lookup, not each tree comparison.
-                        if(const Row* b=source_row(c,d.right,a.first[d.left_key]))
-                            pair(a.first,a.second,*b,1);
+            if(!stream_join_change(c,d,local(d.left),local(d.right),add)) {
+                std::map<Row,__int128> wide;
+                auto pair=[&](const Row& a,I ac,const Row& b,I bc) {
+                    maintenance_step(c.stats);
+                    if(a[d.left_key]==b[d.right_key]) {
+                        Row row=a;row.insert(row.end(),b.begin(),b.end());
+                        if(!wide.count(row)&&wide.size()>=200000)throw std::length_error("derived delta limit exceeded");
+                        wide[row]+=static_cast<__int128>(ac)*bc;
                     }
-                } else {
-                    for(const auto& a:left_delta)visible(c,d.right,[&](const Row& b,I bc){pair(a.first,a.second,b,bc);return true;},&c.stats);
+                };
+                // dL*newR + newL*dR - dL*dR: uses current candidate inputs,
+                // including simultaneous deletion and self-join cross terms exactly once.
+                const auto& left_delta=local(d.left);
+                if(!left_delta.empty()) {
+                    const auto& right=defs_.at(index_.at(d.right));
+                    // Only sources and groups guarantee a single unit-weight row per
+                    // column-zero key. Look up newR, not just the committed right bag.
+                    if(d.right_key==0&&(right.op=="source"||right.op=="group")) {
+                        for(const auto& a:left_delta) {
+                            maintenance_step(c.stats,1,true); // One lookup, not each tree comparison.
+                            if(const Row* b=source_row(c,d.right,a.first[d.left_key]))
+                                pair(a.first,a.second,*b,1);
+                        }
+                    } else {
+                        for(const auto& a:left_delta)visible(c,d.right,[&](const Row& b,I bc){pair(a.first,a.second,b,bc);return true;},&c.stats);
+                    }
                 }
+                if(!local(d.right).empty())visible(c,d.left,[&](const Row& a,I ac){for(const auto& b:local(d.right))pair(a,ac,b.first,b.second);return true;},&c.stats);
+                for(const auto& a:local(d.left))for(const auto& b:local(d.right))pair(a.first,-a.second,b.first,b.second);
+                for(const auto& x:wide)add(x.first,detail::checked(x.second));
             }
-            if(!local(d.right).empty())visible(c,d.left,[&](const Row& a,I ac){for(const auto& b:local(d.right))pair(a,ac,b.first,b.second);return true;},&c.stats);
-            for(const auto& a:local(d.left))for(const auto& b:local(d.right))pair(a.first,-a.second,b.first,b.second);
-            for(const auto& x:wide)add(x.first,detail::checked(x.second));
         } else if(d.op=="group") {
             struct Effect { __int128 sum=0,count=0; };
             std::map<I,Effect> effects;
@@ -337,40 +367,42 @@ class Model {
             for (const auto& x:delta(d.left)) { maintenance_step(c.stats); add(x.first,x.second); }
             for (const auto& x:delta(d.right)) { maintenance_step(c.stats); add(x.first,x.second); }
         } else if (d.op=="join") {
-            std::map<Row,__int128> wide;
-            auto pair=[&](const Row& a,I ac,const Row& b,I bc) {
-                maintenance_step(c.stats);
-                if (a[d.left_key]==b[d.right_key]) {
-                    Row row=a; row.insert(row.end(),b.begin(),b.end());
-                    if(!wide.count(row)&&wide.size()>=200000)throw std::length_error("derived delta limit exceeded");
-                    wide[row]+=static_cast<__int128>(ac)*bc;
-                }
-            };
-            // delta_left * old_right + new_left * delta_right includes cross terms once.
-            if (!delta(d.left).empty()) {
-                const auto& right=defs_.at(index_.at(d.right));
-                const auto& old_right=state_.at(d.right);
-                // Use committed rows here, even if the right candidate has changed.
-                if (d.right_key==0&&(right.op=="source"||right.op=="group")) {
-                    Row key(1);
-                    for (const auto& a:delta(d.left)) {
-                        maintenance_step(c.stats,1,true);
-                        key[0]=a.first[d.left_key];
-                        const auto b=old_right.lower_bound(key);
-                        if (b!=old_right.end()&&b->first[0]==key[0])
-                            pair(a.first,a.second,b->first,b->second);
+            if(!stream_join_change(c,d,delta(d.left),delta(d.right),add)) {
+                std::map<Row,__int128> wide;
+                auto pair=[&](const Row& a,I ac,const Row& b,I bc) {
+                    maintenance_step(c.stats);
+                    if (a[d.left_key]==b[d.right_key]) {
+                        Row row=a; row.insert(row.end(),b.begin(),b.end());
+                        if(!wide.count(row)&&wide.size()>=200000)throw std::length_error("derived delta limit exceeded");
+                        wide[row]+=static_cast<__int128>(ac)*bc;
                     }
-                } else {
-                    for (const auto& a:delta(d.left))
-                        for (const auto& b:old_right) pair(a.first,a.second,b.first,b.second);
+                };
+                // delta_left * old_right + new_left * delta_right includes cross terms once.
+                if (!delta(d.left).empty()) {
+                    const auto& right=defs_.at(index_.at(d.right));
+                    const auto& old_right=state_.at(d.right);
+                    // Use committed rows here, even if the right candidate has changed.
+                    if (d.right_key==0&&(right.op=="source"||right.op=="group")) {
+                        Row key(1);
+                        for (const auto& a:delta(d.left)) {
+                            maintenance_step(c.stats,1,true);
+                            key[0]=a.first[d.left_key];
+                            const auto b=old_right.lower_bound(key);
+                            if (b!=old_right.end()&&b->first[0]==key[0])
+                                pair(a.first,a.second,b->first,b->second);
+                        }
+                    } else {
+                        for (const auto& a:delta(d.left))
+                            for (const auto& b:old_right) pair(a.first,a.second,b.first,b.second);
+                    }
                 }
+                // Avoid scanning new_left when delta_right is empty, in both modes.
+                if (!delta(d.right).empty()) visible(c,d.left,[&](const Row& a,I ac) {
+                    for (const auto& b:delta(d.right)) pair(a,ac,b.first,b.second);
+                    return true;
+                },&c.stats);
+                for (const auto& x:wide) add(x.first,detail::checked(x.second));
             }
-            // Avoid scanning new_left when delta_right is empty, in both modes.
-            if (!delta(d.right).empty()) visible(c,d.left,[&](const Row& a,I ac) {
-                for (const auto& b:delta(d.right)) pair(a,ac,b.first,b.second);
-                return true;
-            },&c.stats);
-            for (const auto& x:wide) add(x.first,detail::checked(x.second));
         } else if (d.op=="group") {
             struct Effect { __int128 sum=0,count=0; };
             std::map<I,Effect> effects;

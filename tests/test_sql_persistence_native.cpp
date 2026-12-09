@@ -87,6 +87,39 @@ void run_mode(refpot::foundation::Mode mode, const std::filesystem::path& path, 
         expect(reopened_again, "SELECT * FROM violations", {});
     }
 }
+
+void reject_additive_records(const std::filesystem::path& root) {
+    namespace codec = refpot::sqlpersistence;
+    for (int i = 0; i < 3; ++i) {
+        const auto path = (root / ("bad-ddl-" + std::to_string(i))).string();
+        {
+            Database db(path);
+            db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY)");
+            db.execute("INSERT INTO t VALUES (1)");
+            db.checkpoint();
+        }
+        {
+            refpot::sqlstorage::Store store(path);
+            const auto image = codec::decode_image(store.snapshot());
+            auto record = codec::encode_ddl(image, {{i == 0 ? "t" : "extra", {}}});
+            if (i == 2) record.pop_back();
+            store.append(record);
+        }
+        const auto wal_size = std::filesystem::file_size(path + ".wal");
+        bool rejected = false;
+        try { Database db(path); }
+        catch (const std::invalid_argument& e) {
+            const std::string message = e.what();
+            assert(message.find(i == 0 ? "duplicates relation state" :
+                                i == 1 ? "relation state mismatch" : "truncated") != std::string::npos);
+            rejected = true;
+        }
+        assert(rejected && std::filesystem::file_size(path + ".wal") == wal_size);
+        std::filesystem::remove(path);
+        std::filesystem::remove(path + ".wal");
+        std::filesystem::remove(path + ".lock");
+    }
+}
 }
 
 int main() {
@@ -101,6 +134,7 @@ int main() {
 
     const auto root = std::filesystem::temp_directory_path() / "refpot-sql-persistence-native";
     std::filesystem::create_directories(root);
+    reject_additive_records(root);
     for(bool checkpoint : {false,true})
     for (auto mode : {refpot::foundation::Mode::Overlay, refpot::foundation::Mode::Modular}) {
         const auto path = root / (mode == refpot::foundation::Mode::Overlay ? "overlay.db" : "modular.db");

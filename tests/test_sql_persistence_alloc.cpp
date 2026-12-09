@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <new>
 #include <optional>
@@ -209,6 +210,50 @@ void sweep(Operation op, Mode mode) {
         std::abort();
     }
 }
+void check_ddl_replay_allocation_growth(Mode mode) {
+    // Appending a catalog-only assertion adds no row state. Its recovery
+    // overhead should not scale with the unrelated source's cardinality.
+    const auto extra_for_ddl = [&](int count) {
+        const auto path = fresh_path();
+        const auto name = path.string();
+        {
+            Database db(name, mode);
+            db.execute("CREATE TABLE source (id INTEGER PRIMARY KEY)");
+            db.execute("CREATE TABLE empty_source (id INTEGER PRIMARY KEY)");
+            db.execute("BEGIN");
+            for (int i = 1; i <= count; ++i) db.execute("INSERT INTO source VALUES (?)", {i});
+            db.execute("COMMIT");
+            db.checkpoint();
+        }
+        const auto count_open = [&](bool assertion) {
+            allocation_attempts = 0;
+            fail_after = std::numeric_limits<long>::max();
+            Database reopened(name, mode);
+            disarm();
+            const auto measured = allocation_attempts;
+            assert((rows(reopened, "SELECT COUNT(*) FROM source") == Rows{{count}}));
+            if (assertion) {
+                bool rejected = false;
+                try { reopened.execute("INSERT INTO empty_source VALUES (1)"); }
+                catch (const std::logic_error&) { rejected = true; }
+                assert(rejected);
+            }
+            return measured;
+        };
+        const auto snapshot_only = count_open(false);
+        {
+            Database db(name, mode);
+            db.execute("CREATE ASSERTION remains_empty CHECK (NOT EXISTS (SELECT * FROM empty_source))");
+        }
+        const auto snapshot_and_ddl = count_open(true);
+        std::filesystem::remove_all(path.parent_path());
+        return snapshot_and_ddl - snapshot_only;
+    };
+    const auto small = extra_for_ddl(1);
+    const auto large = extra_for_ddl(128);
+    std::cout << "DDL replay allocation overhead with 1/128 rows: " << small << '/' << large << std::endl;
+    assert(small > 0 && large <= small + 16);
+}
 }  // namespace
 
 void* operator new(std::size_t size) { return allocate(size); }
@@ -245,6 +290,7 @@ void operator delete(void* ptr, std::align_val_t, const std::nothrow_t&) noexcep
 void operator delete[](void* ptr, std::align_val_t, const std::nothrow_t&) noexcept { std::free(ptr); }
 
 int main() {
+    for (Mode mode : {Mode::Overlay, Mode::Modular}) check_ddl_replay_allocation_growth(mode);
     for(Mode mode : {Mode::Overlay, Mode::Modular})
     for (Operation op : {Operation::Autocommit, Operation::Commit, Operation::TableDdl,
                          Operation::ViewDdl, Operation::AssertionDdl, Operation::Recovery,

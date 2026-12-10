@@ -173,6 +173,33 @@ def test_changed_dependencies_absence_and_late_declaration(tmp_path, mode):
 
 
 @pytest.mark.parametrize("mode", ["overlay", "modular"])
+@pytest.mark.parametrize("checkpoint", [False, True])
+def test_replay_interleaves_replacement_addition_and_writes(tmp_path, mode, checkpoint):
+    path = tmp_path / "replay.db"
+    with Database(path, mode=mode) as db:
+        db.execute("CREATE TABLE source (id INTEGER PRIMARY KEY, value INTEGER NOT NULL)")
+        db.execute("INSERT INTO source VALUES (1, 10)")
+        db.execute("CREATE MATERIALIZED VIEW first AS SELECT id, value FROM source")
+        if checkpoint:
+            db.checkpoint()
+        db.execute("ALTER MATERIALIZED VIEW first AS SELECT id, id AS value FROM source")
+        db.execute("INSERT INTO source VALUES (2, 20)")
+        db.execute("CREATE MATERIALIZED VIEW child AS SELECT id, value FROM first")
+        for _ in range(2):
+            db.execute("ALTER MATERIALIZED VIEW first AS SELECT id, value FROM source WHERE id>1")
+        db.execute("UPDATE source SET value=22 WHERE id=2")
+    with Database(path, mode=mode) as db:
+        assert db.execute("SELECT * FROM source").rows == ((1, 10), (2, 22))
+        assert db.execute("SELECT * FROM first").rows == ((2, 22),)
+        assert db.execute("SELECT * FROM child").rows == ((2, 22),)
+        db.execute("INSERT INTO source VALUES (3, 30)")
+        db.checkpoint()
+    with Database(path, mode=mode) as db:
+        assert db.execute("SELECT * FROM first").rows == ((2, 22), (3, 30))
+        assert db.execute("SELECT * FROM child").rows == ((2, 22), (3, 30))
+
+
+@pytest.mark.parametrize("mode", ["overlay", "modular"])
 def test_repeated_replacement_reclaims_internal_catalog(mode):
     with Database(mode=mode) as db:
         seed(db)

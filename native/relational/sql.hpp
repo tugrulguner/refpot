@@ -181,13 +181,18 @@ private:
                     throw std::invalid_argument("evolution omitted dependent relation");
                 for(const auto& name:evolution.affected)if(!evolution.removed.count(name)&&!updated.count(name))
                     throw std::invalid_argument("evolution affected relation has no definition");
-                next.bags=image.bags;
-                for(const auto& name:evolution.affected)next.bags.erase(name);
                 for(const auto& name:evolution.removed)if(updated.count(name))throw std::invalid_argument("relational evolution retained removed definition");
-                for(const auto& x:evolution.replaced){if(!updated.count(x.first)||!next.bags.emplace(x.first,x.second).second)throw std::invalid_argument("invalid evolved relation bag");}
+                for(const auto& x:evolution.replaced)if(!updated.count(x.first)||!evolution.affected.count(x.first))
+                    throw std::invalid_argument("invalid evolved relation bag");
                 for(const auto& name:evolution.affected)if(updated.count(name)&&!evolution.replaced.count(name))throw std::invalid_argument("evolution omitted affected relation bag");
-                if(next.bags.size()!=next.definitions.size())throw std::invalid_argument("relational evolution relation state mismatch");
-                image.tables=std::move(next.tables);image.assertions=std::move(next.assertions);image.definitions=std::move(next.definitions);image.required=std::move(next.required);image.bags=std::move(next.bags);
+                auto retained=image.bags.size();
+                for(const auto& name:evolution.affected)retained-=image.bags.count(name);
+                if(retained+evolution.replaced.size()!=next.definitions.size())throw std::invalid_argument("relational evolution relation state mismatch");
+                // Recovery is still private. Every replacement name belongs to
+                // the affected set, so no replacement can collide after erasure.
+                for(const auto& name:evolution.affected)image.bags.erase(name);
+                image.bags.merge(evolution.replaced);
+                image.tables=std::move(next.tables);image.assertions=std::move(next.assertions);image.definitions=std::move(next.definitions);image.required=std::move(next.required);
             }else throw std::invalid_argument("unknown relational record type");
         }
         validate_image_catalog(image);

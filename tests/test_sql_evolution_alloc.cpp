@@ -74,6 +74,45 @@ void sweep(Mode mode) {
     }
     if (!(success && refusals > 0)) { std::cerr << "ALTER allocation sweep did not reach refusal and success\n"; std::abort(); }
 }
+
+void sweep_recovery(Mode mode) {
+    const auto path = fresh_path();
+    const auto name = path.string();
+    seed(name, mode);
+    {
+        Database db(name, mode);
+        db.checkpoint();
+        db.execute("ALTER MATERIALIZED VIEW base AS SELECT id, id AS value FROM source");
+        db.execute("INSERT INTO source VALUES (3, 30)");
+    }
+    const auto snapshot_size = std::filesystem::file_size(name);
+    const auto wal_size = std::filesystem::file_size(name + ".wal");
+    long refusals = 0;
+    bool success = false;
+    for (long cut = 0; cut < 2000 && !success; ++cut) {
+        allocation_attempts = 0;
+        fail_after = cut;
+        try { Database reopened(name, mode); success = true; }
+        catch (const std::bad_alloc&) { ++refusals; }
+        disarm();
+        assert(success ? allocation_attempts <= cut : allocation_attempts == cut + 1);
+        assert(std::filesystem::file_size(name) == snapshot_size);
+        assert(std::filesystem::file_size(name + ".wal") == wal_size);
+        Database reopened(name, mode);
+        assert((rows(reopened, "SELECT * FROM source ORDER BY id") == Rows{{1,10},{2,20},{3,30}}));
+        assert((rows(reopened, "SELECT * FROM child ORDER BY id") == Rows{{1,1},{2,2},{3,3}}));
+        if (success) {
+            reopened.execute("INSERT INTO source VALUES (4, 40)");
+            reopened.checkpoint();
+        }
+    }
+    assert(success && refusals > 0);
+    {
+        Database reopened(name, mode);
+        assert((rows(reopened, "SELECT * FROM child ORDER BY id") == Rows{{1,1},{2,2},{3,3},{4,4}}));
+    }
+    std::filesystem::remove_all(path.parent_path());
+}
 }
 void* operator new(std::size_t n) { return allocate(n); }
 void* operator new[](std::size_t n) { return allocate(n); }
@@ -98,5 +137,7 @@ void operator delete[](void* p, std::align_val_t, const std::nothrow_t&) noexcep
 int main() {
     sweep(refpot::foundation::Mode::Overlay);
     sweep(refpot::foundation::Mode::Modular);
+    sweep_recovery(refpot::foundation::Mode::Overlay);
+    sweep_recovery(refpot::foundation::Mode::Modular);
     std::cout << "SQL evolution allocation-refusal sweeps passed\n";
 }

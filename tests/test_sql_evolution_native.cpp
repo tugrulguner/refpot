@@ -103,7 +103,10 @@ int main() {
         }
         bool rejected=false;
         try { Database recovered(malformed,Mode::Overlay); }
-        catch(const std::exception&) { rejected=true; }
+        catch(const std::invalid_argument& e) {
+            assert(std::string(e.what())=="evolution omitted dependent relation");
+            rejected=true;
+        }
         assert(rejected);
     }
     auto rejects_forged_evolution=[&](const std::string& filename,int kind){
@@ -127,14 +130,31 @@ int main() {
                 refpot::foundation::Definition source_add;source_add.name="rogue_source";source_add.op="source";source_add.width=1;
                 catalog.definitions.push_back(source_add);replaced.emplace(source_add.name,refpot::foundation::Bag{});
             }
-            store.append(refpot::sqlpersistence::encode_evolution(catalog,replaced,removed));
+            auto record=refpot::sqlpersistence::encode_evolution(catalog,replaced,removed);
+            if(kind==3){
+                // The last entry encodes one replacement of "first". Repeat
+                // that entry within the payload, not as a second WAL frame.
+                refpot::sqlpersistence::Writer entry;
+                entry.str("first");entry.u8(1);
+                refpot::sqlpersistence::put_bag(entry,"first",replaced.at("first"));
+                const auto bytes=entry.finish();
+                const auto count_offset=record.size()-bytes.size()-4;
+                assert(record.at(count_offset)==1);
+                record.at(count_offset)=2;
+                record.insert(record.end(),bytes.begin(),bytes.end());
+            }
+            store.append(record);
         }
         try { Database recovered(path,Mode::Overlay); }
-        catch(const std::exception&) { return true; }
+        catch(const std::invalid_argument& e) {
+            if(kind==3)assert(std::string(e.what())=="invalid duplicate evolved relation");
+            return true;
+        }
         return false;
     };
     assert(rejects_forged_evolution("unknown-removed.db",1));
     assert(rejects_forged_evolution("new-source.db",2));
+    assert(rejects_forged_evolution("duplicate-replacement.db",3));
     // Offline migration must retain untouched relation nodes and cumulative diagnostics.
     {
         refpot::foundation::Definition source; source.name="source"; source.op="source"; source.width=3;

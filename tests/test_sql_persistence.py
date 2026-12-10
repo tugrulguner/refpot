@@ -8,6 +8,35 @@ import pytest
 from refpot.sql import Database, SQLError
 
 
+@pytest.mark.parametrize("mode", ["overlay", "modular"])
+@pytest.mark.parametrize("checkpoint", [False, True])
+def test_replay_additive_ddl_preserves_populated_bags(tmp_path, mode, checkpoint):
+    path = tmp_path / "replay-ddl.db"
+    original = tuple((i, 10) for i in range(1, 129))
+    with Database(path, mode=mode) as db:
+        db.execute("CREATE TABLE rooms (id INTEGER PRIMARY KEY, capacity INTEGER NOT NULL)")
+        with db.transaction():
+            for row in original:
+                db.execute("INSERT INTO rooms VALUES (?, ?)", row)
+        if checkpoint:
+            db.checkpoint()
+        db.execute("CREATE MATERIALIZED VIEW first_room AS SELECT capacity FROM rooms WHERE id=1")
+        db.execute("CREATE MATERIALIZED VIEW invalid AS SELECT id FROM rooms WHERE capacity<0")
+        db.execute("CREATE ASSERTION nonnegative CHECK (NOT EXISTS (SELECT * FROM invalid))")
+        db.execute("UPDATE rooms SET capacity=11 WHERE id=1")
+    with Database(path, mode=mode) as db:
+        assert db.execute("SELECT * FROM rooms").rows == ((1, 11), *original[1:])
+        assert db.execute("SELECT * FROM first_room").rows == ((11,),)
+        with pytest.raises(SQLError, match="required-empty"):
+            db.execute("UPDATE rooms SET capacity=-1 WHERE id=1")
+        assert db.execute("SELECT * FROM invalid").rows == ()
+        db.execute("UPDATE rooms SET capacity=12 WHERE id=1")
+        db.checkpoint()
+    with Database(path, mode=mode) as db:
+        assert db.execute("SELECT * FROM rooms").rows == ((1, 12), *original[1:])
+        assert db.execute("SELECT * FROM first_room").rows == ((12,),)
+
+
 def test_reopen_retains_catalog_bags_assertions_and_continued_writes(tmp_path):
     path = tmp_path / "model.rpsql"
     with Database(path) as db:

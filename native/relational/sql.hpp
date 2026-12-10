@@ -125,10 +125,13 @@ private:
                 for(std::size_t i=0;i<image.tables.size();++i)if(image.tables[i].name!=next.tables[i].name||image.tables[i].columns!=next.tables[i].columns||image.tables[i].derived!=next.tables[i].derived)throw std::invalid_argument("relational DDL rewrote prior table");
                 for(std::size_t i=0;i<image.assertions.size();++i)if(image.assertions[i]!=next.assertions[i])throw std::invalid_argument("relational DDL rewrote prior assertion");
                 for(std::size_t i=0;i<image.required.size();++i)if(image.required[i]!=next.required[i])throw std::invalid_argument("relational DDL rewrote prior constraint");
-                next.bags=image.bags;
-                for(const auto&x:ddl.added)if(image.bags.count(x.first)||!next.bags.emplace(x.first,x.second).second)throw std::invalid_argument("relational DDL duplicates relation state");
-                if(next.bags.size()!=next.definitions.size())throw std::invalid_argument("relational DDL relation state mismatch "+std::to_string(next.bags.size())+"/"+std::to_string(next.definitions.size()));
-                image.tables=std::move(next.tables);image.assertions=std::move(next.assertions);image.definitions=std::move(next.definitions);image.required=std::move(next.required);image.bags=std::move(next.bags);
+                for(const auto&x:ddl.added)if(image.bags.count(x.first))throw std::invalid_argument("relational DDL duplicates relation state");
+                const auto bag_count=image.bags.size()+ddl.added.size();
+                if(bag_count!=next.definitions.size())throw std::invalid_argument("relational DDL relation state mismatch "+std::to_string(bag_count)+"/"+std::to_string(next.definitions.size()));
+                // Recovery owns both maps privately. The decoder already rejects
+                // duplicate added names; transfer those nodes without copying any rows.
+                image.bags.merge(ddl.added);
+                image.tables=std::move(next.tables);image.assertions=std::move(next.assertions);image.definitions=std::move(next.definitions);image.required=std::move(next.required);
             }else if(kind==3){
                 auto evolution=sqlpersistence::decode_evolution(record);auto& next=evolution.catalog;
                 if(next.tables.size()!=image.tables.size()||next.assertions!=image.assertions||next.required!=image.required)

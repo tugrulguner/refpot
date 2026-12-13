@@ -45,9 +45,8 @@ class MaintainedSQLTests(unittest.TestCase):
                             db.execute("SELECT seats FROM caps WHERE id = 1").rows, ((10,),)
                         )
                         work.append((first, second))
-                # Initial derivation still counts the prior join bag once.
-                self.assertLessEqual(work[1][0] - work[0][0], 127)
-                self.assertEqual(work[0][1], work[1][1])
+                # Neither prepare nor append should recount the old join rows.
+                self.assertEqual(work[0], work[1])
 
     def test_capacity_join_does_not_scan_unrelated_rooms(self):
         for mode in ("overlay", "modular"):

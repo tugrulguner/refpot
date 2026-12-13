@@ -30,14 +30,15 @@ class Model {
     struct Candidate {
         std::map<std::string, Bag> visible, changes, staged;
         Stats stats;
-        std::map<std::string,I> row_counts;
+        std::vector<I> row_counts;
         bool validate=true;
     };
     std::vector<Definition> defs_;
     std::vector<std::string> required_;
     std::map<std::string, std::size_t> index_;
     std::map<std::string, Bag> state_;
-    std::map<std::string,I> row_counts_;
+    // Counts follow defs_ order, including when the physical graph is rebuilt.
+    std::vector<I> row_counts_;
     std::uint64_t epoch_=0;
     Stats stats_;
     Mode mode_;
@@ -154,13 +155,13 @@ class Model {
             auto& delta=c.changes.at(m.table);
             if (old) {
                 change(delta,previous,-1,c.stats);
-                c.row_counts[m.table]=detail::checked(static_cast<__int128>(c.row_counts.at(m.table))-1);
+                c.row_counts[p->second]=detail::checked(static_cast<__int128>(c.row_counts[p->second])-1);
                 if (statement_delta) change((*statement_delta)[m.table],previous,-1,c.stats);
                 if (bag) bag->erase(previous);
             }
             if (writing) {
                 change(delta,m.row,1,c.stats);
-                c.row_counts[m.table]=detail::checked(static_cast<__int128>(c.row_counts.at(m.table))+1);
+                c.row_counts[p->second]=detail::checked(static_cast<__int128>(c.row_counts[p->second])+1);
                 if (statement_delta) change((*statement_delta)[m.table],m.row,1,c.stats);
                 if (bag) bag->emplace(m.row,1);
             }
@@ -325,11 +326,12 @@ class Model {
             if(current<0)throw std::logic_error("negative derived multiplicity statement check: "+d.name);
             row_change+=x.second;
         }
-        const __int128 final_rows=static_cast<__int128>(c.row_counts.at(d.name))+row_change;
+        auto& count=c.row_counts.at(index_.at(d.name));
+        const __int128 final_rows=static_cast<__int128>(count)+row_change;
         if(final_rows<0||final_rows>100000)throw std::length_error("derived row limit exceeded");
         for(const auto& x:out) {maintenance_step(c.stats);change(canonical_delta,x.first,x.second,c.stats);}
         if(canonical_delta.size()>200000)throw std::length_error("derived delta limit exceeded");
-        c.row_counts[d.name]=static_cast<I>(final_rows);
+        count=static_cast<I>(final_rows);
         if(mode_==Mode::Modular&&!out.empty()) {
             Bag& target=materialize(c,d.name);
             for(const auto& x:out)detail::add(target,x.first,x.second);
@@ -448,9 +450,10 @@ class Model {
             }
         }
         // Check logical rows, not just distinct tuples, before any consumer/publication.
-        // The group's count is still the committed count until this node is installed.
-        __int128 rows=d.op=="group"?c.row_counts.at(d.name):0;
-        if (d.op!="group") for(const auto& x:prior){maintenance_step(c.stats);rows+=x.second;}
+        // First preparation visits each derived node once in dependency order.
+        // Its candidate count still holds the committed logical multiplicity.
+        auto& logical_rows=c.row_counts.at(index_.at(d.name));
+        __int128 rows=logical_rows;
         for (const auto& x:out) {
             maintenance_step(c.stats);rows+=x.second;
             auto old=prior.find(x.first);
@@ -458,7 +461,7 @@ class Model {
             if (count<0) throw std::logic_error("negative derived multiplicity");
         }
         if(rows<0||rows>100000)throw std::length_error("derived row limit exceeded");
-        c.row_counts[d.name]=static_cast<I>(rows);
+        logical_rows=static_cast<I>(rows);
         if (mode_==Mode::Modular && !out.empty()) {
             Bag& bag=materialize(c,d.name);
             for (const auto& x:out) detail::add(bag,x.first,x.second);
@@ -521,7 +524,7 @@ public:
         validate_column_references(defs_);
         for (std::size_t i=0;i<defs_.size();++i) {
             index_.emplace(defs_[i].name,i); state_.emplace(defs_[i].name,Bag{});
-            row_counts_.emplace(defs_[i].name,0);
+            row_counts_.push_back(0);
             sources_only_ &= defs_[i].op=="source";
         }
     }
@@ -551,7 +554,7 @@ public:
                 }
             }
             state_.at(d.name).swap(found->second);
-            row_counts_.at(d.name)=static_cast<I>(rows);
+            row_counts_.at(index_.at(d.name))=static_cast<I>(rows);
             widths.emplace(d.name,width);
         }
         for(const auto& name:required_)if(!state_.at(name).empty())
@@ -570,11 +573,10 @@ public:
         defs.push_back(definition); index.emplace(definition.name,defs.size()-1);
         std::map<std::string,Bag> empty; empty.emplace(definition.name,Bag{});
         auto node=empty.extract(definition.name);
-        std::map<std::string,I> count_node_map;count_node_map.emplace(definition.name,0);
-        auto count_node=count_node_map.extract(definition.name);
+        auto counts=row_counts_;counts.push_back(0);
         before_publish(definition);
         defs_.swap(defs); index_.swap(index);
-        state_.insert(std::move(node)); row_counts_.insert(std::move(count_node));
+        state_.insert(std::move(node)); row_counts_.swap(counts);
         ++epoch_;
     }
     void add_required_empty(const std::string& name) { add_required_empty(name,[](const auto&){}); }
@@ -665,18 +667,17 @@ public:
     void publish_reconfigured_from(Model& old,const std::map<std::string,std::string>& reuse) noexcept {
         for(const auto& names:reuse) {
             state_.at(names.first).swap(old.state_.at(names.second));
-            row_counts_.at(names.first)=old.row_counts_.at(names.second);
+            row_counts_.at(index_.at(names.first))=old.row_counts_.at(old.index_.at(names.second));
         }
     }
-    // Transfer untouched bag/count nodes only after all fallible preparation and durable append.
+    // Transfer untouched bags and counts only after all fallible preparation and durable append.
     void publish_retained_from(Model& old,const std::set<std::string>& affected) noexcept {
         for (auto it=defs_.begin();it!=defs_.end();++it) {
             if (affected.count(it->name)) continue;
             auto bag=old.state_.extract(it->name);
-            auto count=old.row_counts_.extract(it->name);
             if (!bag.empty()) {
                 state_.erase(it->name); state_.insert(std::move(bag));
-                row_counts_.erase(it->name); row_counts_.insert(std::move(count));
+                row_counts_.at(index_.at(it->name))=old.row_counts_.at(old.index_.at(it->name));
             }
         }
     }
@@ -701,7 +702,7 @@ public:
         refpot::model::Model check(std::move(base_defs),{});
         validate_column_references(defs);
         std::map<std::string,Bag> added;
-        std::map<std::string,I> added_counts;
+        auto counts=row_counts_;counts.reserve(defs.size());
         std::size_t visits=0;
         auto tick=[&] { ++maintenance_steps_;if(++visits>1000000)throw std::length_error("maintenance work limit exceeded"); };
         auto parent=[&](const std::string& name)->const Bag& {
@@ -741,12 +742,12 @@ public:
                 for(const auto& x:groups){tick();add({x.first,x.second.value(),x.second.count},1);}
             } else throw std::invalid_argument("unsupported initialization operator");
             added.emplace(d.name,std::move(out));
-            added_counts.emplace(d.name,rows);
+            counts.push_back(rows);
         }
         // All allocation/validation has finished. Persist while the model is still
         // unchanged; node transfers and swaps below are allocation-free publication.
         before_publish(defs,index,added);
-        state_.merge(added);row_counts_.merge(added_counts);defs_.swap(defs);index_.swap(index);sources_only_=false;++epoch_;
+        state_.merge(added);row_counts_.swap(counts);defs_.swap(defs);index_.swap(index);sources_only_=false;++epoch_;
     }
     void prepare(const std::vector<Mutation>& mutations,bool validate=true) {
         if (active_) { rollback(); throw std::logic_error("transaction already active"); }

@@ -402,8 +402,23 @@ class Model {
         Bag out;
         const auto& prior=state_.at(d.name);
         auto add=[&](const Row& row,I count) {
-            if(count&&!out.count(row)&&out.size()>=200000)throw std::length_error("derived delta limit exceeded");
-            change(out,row,count,c.stats);
+            if(!count)return;
+            if(out.empty()||out.rbegin()->first<row) {
+                if(out.size()>=200000)throw std::length_error("derived delta limit exceeded");
+                out.emplace_hint(out.end(),row,count);
+                ++c.stats.delta_key_copies;
+                return;
+            }
+            // Projections can reorder keys, combine duplicates, or cancel.
+            auto pos=out.lower_bound(row);
+            if(row<pos->first) {
+                if(out.size()>=200000)throw std::length_error("derived delta limit exceeded");
+                out.emplace_hint(pos,row,count);
+                ++c.stats.delta_key_copies;
+            } else {
+                pos->second=detail::checked(static_cast<__int128>(pos->second)+count);
+                if(!pos->second)out.erase(pos);
+            }
         };
         if (d.op=="map") {
             for (const auto& x:delta(d.input)) {
@@ -424,11 +439,16 @@ class Model {
             for (const auto& x:delta(d.right)) { maintenance_step(c.stats); add(x.first,x.second); }
         } else if (d.op=="join") {
             if(!stream_join_change(c,d,delta(d.left),delta(d.right),add)) {
+                // With an unchanged left input each full concatenated tuple comes
+                // from one pair. There is no second join term to cancel against.
+                const bool single_term=delta(d.left).empty();
                 std::map<Row,__int128> wide;
                 auto pair=[&](const Row& a,I ac,const Row& b,I bc) {
                     maintenance_step(c.stats);
                     if (a[d.left_key]==b[d.right_key]) {
-                        Row row=a; row.insert(row.end(),b.begin(),b.end());
+                        Row row;row.reserve(a.size()+b.size());
+                        row.insert(row.end(),a.begin(),a.end());row.insert(row.end(),b.begin(),b.end());
+                        if(single_term){add(row,detail::checked(static_cast<__int128>(ac)*bc));return;}
                         if(!wide.count(row)&&wide.size()>=200000)throw std::length_error("derived delta limit exceeded");
                         wide[row]+=static_cast<__int128>(ac)*bc;
                     }
@@ -555,6 +575,11 @@ class Model {
             const auto& canonical=c.changes.at(item.first);
             for(const auto& x:item.second) {
                 maintenance_step(c.stats);
+                if(!append) {
+                    // First preparation already iterates canonical effects in tuple order.
+                    if(x.second>0&&!base.count(x.first))staged.emplace_hint(staged.end(),x.first,x.second);
+                    continue;
+                }
                 auto current=canonical.find(x.first);
                 if(current!=canonical.end()&&current->second>0&&!base.count(x.first))
                     staged.insert_or_assign(x.first,current->second);

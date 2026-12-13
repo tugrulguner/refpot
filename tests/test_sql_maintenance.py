@@ -8,6 +8,50 @@ from refpot.sql import Database, SQLError
 
 
 class MaintainedSQLTests(unittest.TestCase):
+    def test_repeated_repricing_visits_only_matching_lines(self):
+        for mode in ("overlay", "modular"):
+            with self.subTest(mode=mode):
+                work = []
+                for size in (32, 128):
+                    with Database(mode=mode) as db:
+                        q = db.execute
+                        q("CREATE TABLE lines (id INTEGER PRIMARY KEY, sku INTEGER NOT NULL)")
+                        q("CREATE TABLE prices (sku INTEGER PRIMARY KEY, cents INTEGER NOT NULL)")
+                        q("INSERT INTO prices VALUES (1, 4)")
+                        with db.transaction():
+                            for i in range(size):
+                                q("INSERT INTO lines VALUES (?, ?)", (i, i // 2 + 1))
+                        q(
+                            "CREATE MATERIALIZED VIEW priced AS SELECT l.id AS id, "
+                            "p.cents AS cents FROM lines AS l JOIN prices AS p ON l.sku=p.sku"
+                        )
+                        for _ in range(2):
+                            q("BEGIN")
+                            q("UPDATE prices SET cents=5 WHERE sku=1")
+                            q("ROLLBACK")
+                        q("BEGIN")
+                        steps = []
+                        for cents in (6, 7):
+                            before = db.stats()["maintenance_steps"]
+                            q("UPDATE prices SET cents=? WHERE sku=1", (cents,))
+                            steps.append(db.stats()["maintenance_steps"] - before)
+                            self.assertEqual(
+                                q("SELECT * FROM priced").rows, ((0, cents), (1, cents))
+                            )
+                        work.append(steps)
+                        q("UPDATE lines SET sku=2 WHERE id=0")
+                        q("UPDATE prices SET cents=8 WHERE sku=1")
+                        self.assertEqual(q("SELECT * FROM priced").rows, ((1, 8),))
+                        q("UPDATE lines SET sku=1 WHERE id=0")
+                        q("COMMIT")
+                        q("UPDATE prices SET cents=9 WHERE sku=1")
+                        self.assertEqual(q("SELECT * FROM priced").rows, ((0, 9), (1, 9)))
+                        q("DELETE FROM lines WHERE id=0")
+                        q("INSERT INTO lines VALUES (1000, 1)")
+                        q("UPDATE prices SET cents=10 WHERE sku=1")
+                        self.assertEqual(q("SELECT * FROM priced").rows, ((1, 10), (1000, 10)))
+                self.assertEqual(work[0], work[1])
+
     def test_capacity_update_does_not_scan_unrelated_totals(self):
         for mode in ("overlay", "modular"):
             with self.subTest(mode=mode):

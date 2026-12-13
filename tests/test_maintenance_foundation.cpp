@@ -56,6 +56,32 @@ static void check_logical_count(Mode mode) {
     assert((next->bag(result)==Bag{{{1},99999}}));
 }
 
+static void check_lookup_budget(Mode mode) {
+    Definition line, price;
+    line.name="line";line.op="source";line.width=2;
+    price=line;price.name="price";
+    std::vector<Definition> defs{line,price};
+    std::map<std::string,Bag> image;
+    for(I i=0;i<1024;++i)image["line"][{i,2}]=1;
+    image["price"][{1,1}]=1;
+    // Each join would visit 1024 source rows and test two signed effects.
+    // All consumers share a column; no line matches the changed price.
+    for(int i=0;i<330;++i) {
+        Definition d;
+        d.name="joined"+std::to_string(i);d.op="join";
+        d.left="line";d.left_key=1;d.right="price";d.right_key=0;
+        image.emplace(d.name,Bag{});defs.push_back(d);
+    }
+    Model m(defs,{},std::move(image),mode);
+    for(int attempt=0;attempt<2;++attempt) {
+        bool refused=false;
+        try {m.prepare({{"update","price",{1,3}}});}
+        catch(const std::length_error& e){refused=std::string(e.what())=="maintenance work limit exceeded";}
+        assert(refused && !m.has_prepared());
+        assert((m.bag("price")==Bag{{{1,1},1}}));
+    }
+}
+
 int main() {
     refpot::model::Definition base;
     base.name="src"; base.op="source"; base.width=2;
@@ -63,6 +89,7 @@ int main() {
     Model model({source},{},Mode::Overlay);
     for (auto mode:{Mode::Overlay,Mode::Modular}) {
         check_logical_count(mode);
+        check_lookup_budget(mode);
         Definition a=source,b=source,j;
         a.name="a";b.name="b";
         j.name="j";j.op="join";j.left="a";j.right="b";

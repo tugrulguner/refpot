@@ -396,9 +396,42 @@ void operator delete[](void* ptr, std::size_t, std::align_val_t) noexcept { std:
 void operator delete(void* ptr, std::align_val_t, const std::nothrow_t&) noexcept { std::free(ptr); }
 void operator delete[](void* ptr, std::align_val_t, const std::nothrow_t&) noexcept { std::free(ptr); }
 
+static void lookup_sweep(refpot::foundation::Mode mode) {
+    using namespace refpot::foundation;
+    Definition a,b,j;
+    a.name="lines";a.op="source";a.width=2;
+    b=a;b.name="prices";
+    j.name="priced";j.op="join";j.left=a.name;j.left_key=1;j.right=b.name;j.right_key=0;
+    std::vector<Mutation> seed{{"insert","prices",{1,4}}};
+    for(I i=0;i<32;++i)seed.push_back({"insert","lines",{i,i}});
+    const std::vector<Mutation> update{{"update","prices",{1,5}}};
+    for(long cut=0;cut<1000;++cut) {
+        Model model({a,b,j},{},mode);
+        model.apply(seed);
+        model.prepare(update);model.rollback();
+        allocation_attempts=0;fail_after=cut;
+        bool refused=false;
+        try {model.prepare(update);} catch(const std::bad_alloc&) {refused=true;}
+        disarm();
+        if(refused) {
+            assert(!model.has_prepared());
+            assert((model.bag("priced")==Bag{{{1,1,1,4},1}}));
+            model.prepare(update);
+        }
+        allocation_attempts=0;fail_after=0;
+        model.commit();
+        disarm();
+        assert(allocation_attempts==0);
+        assert((model.bag("priced")==Bag{{{1,1,1,5},1}}));
+        if(!refused){assert(cut>0);return;}
+    }
+    std::abort();
+}
+
 int main() {
     for (const auto mode : {refpot::foundation::Mode::Overlay, refpot::foundation::Mode::Modular}) {
         materialized_view_sweeps(mode);
+        lookup_sweep(mode);
         assertion_sweep(mode);
         statement_failure_sweep(mode);
         commit_failure_sweep(mode);

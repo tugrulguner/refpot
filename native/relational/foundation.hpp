@@ -21,7 +21,7 @@ struct Stats {
     std::uint64_t source_delta_rows=0, derived_nodes=0, rows_visited=0, copied_rows=0;
     std::uint64_t delta_entries=0, publication_row_effects=0, retained_candidate_rows=0;
     std::uint64_t visibility_entries=0, delta_key_copies=0, staged_insert_rows=0;
-    std::uint64_t source_lookup_row_copies=0;
+    std::uint64_t source_lookup_row_copies=0, skipped_work=0;
 };
 
 // Volatile single-owner research engine. Both modes share this evaluator and catalog.
@@ -49,7 +49,7 @@ class Model {
     void maintenance_step(Stats& stats,std::size_t count=1,bool visibility=false) const {
         maintenance_steps_+=count;
         if(visibility)stats.visibility_entries+=count;else stats.rows_visited+=count;
-        if(stats.rows_visited+stats.visibility_entries>1000000)throw std::length_error("maintenance work limit exceeded");
+        if(stats.rows_visited+stats.visibility_entries+stats.skipped_work>1000000)throw std::length_error("maintenance work limit exceeded");
     }
 
     static void validate_column_references(const std::vector<Definition>& defs) {
@@ -123,6 +123,60 @@ class Model {
         return &p->first;
     }
 
+    // One cache shared across physical joins. Pointers borrow committed source
+    // nodes only; staged left changes must use the candidate-visible scan.
+    struct Lookup {
+        std::string source;
+        std::size_t column;
+        std::vector<const Row*> rows;
+    };
+    mutable std::unique_ptr<Lookup> lookup_;
+    mutable const Definition* pending_probe_=nullptr;
+
+    template<class F>
+    bool probe_left(Candidate& c,const Definition& d,const Bag& right,F& pair) const {
+        if(!d.left_key||d.right_key||right.size()>2)return false;
+        const auto& base=state_.at(d.left);
+        if(base.size()<32||!c.changes.at(d.left).empty()||defs_.at(index_.at(d.left)).op!="source"||
+           defs_.at(index_.at(d.right)).op!="source")return false;
+        const I key=right.begin()->first[0];
+        if(right.rbegin()->first[0]!=key)return false;
+        if(!lookup_||lookup_->source!=d.left||lookup_->column!=d.left_key) {
+            // A single probe between source writes cannot amortize sorting.
+            if(!pending_probe_||pending_probe_->left!=d.left||pending_probe_->left_key!=d.left_key){
+                pending_probe_=&d;return false;
+            }
+            // Populate during the ordinary scan; never charge an extra pass.
+            auto next=std::make_unique<Lookup>();
+            next->source=d.left;next->column=d.left_key;
+            next->rows.reserve(base.size());
+            for(const auto& row:base) {
+                maintenance_step(c.stats,1,true);
+                next->rows.push_back(&row.first);
+                for(const auto& x:right)pair(row.first,row.second,x.first,x.second);
+            }
+            std::sort(next->rows.begin(),next->rows.end(),[&](const Row* a,const Row* b){
+                if((*a)[d.left_key]!=(*b)[d.left_key])return (*a)[d.left_key]<(*b)[d.left_key];
+                return a->front()<b->front();
+            });
+            lookup_=std::move(next);pending_probe_=nullptr;
+            return true;
+        }
+        // Keep admission independent of cache warmth. Near the work limit use
+        // the ordinary scan to preserve the first failure and its timing.
+        const auto cost=base.size()*(1+right.size());
+        if(c.stats.rows_visited+c.stats.visibility_entries+c.stats.skipped_work+cost>1000000)return false;
+        const auto& rows=lookup_->rows;
+        auto it=std::lower_bound(rows.begin(),rows.end(),key,[&](const Row* row,I k){return (*row)[d.left_key]<k;});
+        auto skipped=cost;
+        for(;it!=rows.end()&&(**it)[d.left_key]==key;++it) {
+            maintenance_step(c.stats,1,true);
+            for(const auto& x:right)pair(**it,1,x.first,x.second);
+            skipped-=1+right.size();
+        }
+        c.stats.skipped_work+=skipped;
+        return true;
+    }
     Bag& materialize(Candidate& c, const std::string& name) const {
         auto p=c.visible.find(name);
         if (p==c.visible.end()) {
@@ -256,7 +310,7 @@ class Model {
                         for(const auto& a:left_delta)visible(c,d.right,[&](const Row& b,I bc){pair(a.first,a.second,b,bc);return true;},&c.stats);
                     }
                 }
-                if(!local(d.right).empty())visible(c,d.left,[&](const Row& a,I ac){for(const auto& b:local(d.right))pair(a,ac,b.first,b.second);return true;},&c.stats);
+                if(!local(d.right).empty()&&!probe_left(c,d,local(d.right),pair))visible(c,d.left,[&](const Row& a,I ac){for(const auto& b:local(d.right))pair(a,ac,b.first,b.second);return true;},&c.stats);
                 for(const auto& a:local(d.left))for(const auto& b:local(d.right))pair(a.first,-a.second,b.first,b.second);
                 for(const auto& x:wide)add(x.first,detail::checked(x.second));
             }
@@ -399,7 +453,7 @@ class Model {
                     }
                 }
                 // Avoid scanning new_left when delta_right is empty, in both modes.
-                if (!delta(d.right).empty()) visible(c,d.left,[&](const Row& a,I ac) {
+                if (!delta(d.right).empty()&&!probe_left(c,d,delta(d.right),pair)) visible(c,d.left,[&](const Row& a,I ac) {
                     for (const auto& b:delta(d.right)) pair(a,ac,b.first,b.second);
                     return true;
                 },&c.stats);
@@ -575,7 +629,7 @@ public:
         auto node=empty.extract(definition.name);
         auto counts=row_counts_;counts.push_back(0);
         before_publish(definition);
-        defs_.swap(defs); index_.swap(index);
+        pending_probe_=nullptr;defs_.swap(defs); index_.swap(index);
         state_.insert(std::move(node)); row_counts_.swap(counts);
         ++epoch_;
     }
@@ -665,6 +719,7 @@ public:
     }
     // Map slots and names are already allocated. Bag swap preserves tuple nodes.
     void publish_reconfigured_from(Model& old,const std::map<std::string,std::string>& reuse) noexcept {
+        lookup_.reset();old.lookup_.reset();pending_probe_=old.pending_probe_=nullptr;
         for(const auto& names:reuse) {
             state_.at(names.first).swap(old.state_.at(names.second));
             row_counts_.at(index_.at(names.first))=old.row_counts_.at(old.index_.at(names.second));
@@ -672,6 +727,7 @@ public:
     }
     // Transfer untouched bags and counts only after all fallible preparation and durable append.
     void publish_retained_from(Model& old,const std::set<std::string>& affected) noexcept {
+        lookup_.reset();old.lookup_.reset();pending_probe_=old.pending_probe_=nullptr;
         for (auto it=defs_.begin();it!=defs_.end();++it) {
             if (affected.count(it->name)) continue;
             auto bag=old.state_.extract(it->name);
@@ -747,7 +803,7 @@ public:
         // All allocation/validation has finished. Persist while the model is still
         // unchanged; node transfers and swaps below are allocation-free publication.
         before_publish(defs,index,added);
-        state_.merge(added);row_counts_.swap(counts);defs_.swap(defs);index_.swap(index);sources_only_=false;++epoch_;
+        state_.merge(added);row_counts_.swap(counts);pending_probe_=nullptr;defs_.swap(defs);index_.swap(index);sources_only_=false;++epoch_;
     }
     void prepare(const std::vector<Mutation>& mutations,bool validate=true) {
         if (active_) { rollback(); throw std::logic_error("transaction already active"); }
@@ -846,6 +902,9 @@ public:
     void commit(BeforePublish&& before_publish) {
         if (!active_) throw std::logic_error("no active transaction");
         validate_constraints();
+        if(pending_probe_&&!active_->changes.at(pending_probe_->left).empty())pending_probe_=nullptr;
+        // Modular publication can swap a materialized bag even after cancellation.
+        if(lookup_&&(!active_->changes.at(lookup_->source).empty()||active_->visible.count(lookup_->source)))lookup_.reset();
         before_publish(active_->changes);
         if (mode_==Mode::Modular) {
             // All map allocation and relation preparation finished in prepare().

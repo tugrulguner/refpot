@@ -8,6 +8,35 @@ from refpot.sql import Database, SQLError
 
 
 class MaintainedSQLTests(unittest.TestCase):
+    def test_price_correction_uses_staged_lines(self):
+        for mode in ("overlay", "modular"):
+            with self.subTest(mode=mode), Database(mode=mode) as db:
+                q = db.execute
+                q("CREATE TABLE lines (id INTEGER PRIMARY KEY, sku INTEGER NOT NULL)")
+                q("CREATE TABLE prices (sku INTEGER PRIMARY KEY, cents INTEGER NOT NULL)")
+                q("INSERT INTO prices VALUES (1, 4)")
+                q("INSERT INTO prices VALUES (2, 8)")
+                with db.transaction():
+                    for i in range(32):
+                        q("INSERT INTO lines VALUES (?, 1)", (i,))
+                q(
+                    "CREATE MATERIALIZED VIEW priced AS SELECT l.id AS id, "
+                    "p.cents AS cents FROM lines AS l JOIN prices AS p ON l.sku=p.sku"
+                )
+                for end in ("ROLLBACK", "COMMIT"):
+                    q("BEGIN")
+                    q("UPDATE lines SET sku=2 WHERE id=0")
+                    q("DELETE FROM lines WHERE id=1")
+                    q("INSERT INTO lines VALUES (32, 1)")
+                    for cents in (6, 4, 5):
+                        q("UPDATE prices SET cents=? WHERE sku=1", (cents,))
+                        expected = ((0, 8), *((i, cents) for i in range(2, 33)))
+                        self.assertEqual(q("SELECT * FROM priced").rows, expected)
+                    q(end)
+                    if end == "ROLLBACK":
+                        expected = tuple((i, 4) for i in range(32))
+                    self.assertEqual(q("SELECT * FROM priced").rows, expected)
+
     def test_repeated_repricing_visits_only_matching_lines(self):
         for mode in ("overlay", "modular"):
             with self.subTest(mode=mode):

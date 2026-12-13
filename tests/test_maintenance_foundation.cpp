@@ -2,12 +2,67 @@
 #include <cassert>
 #include <iostream>
 using namespace refpot::foundation;
+
+static void check_logical_count(Mode mode) {
+    Definition seed, extra;
+    seed.name="seed"; seed.op="source"; seed.width=1;
+    extra=seed; extra.name="extra";
+    Model original({seed,extra},{},mode);
+    original.apply({{"insert","seed",{1}}});
+    // Build one tuple of weight 99,999 by binary expansion, then add a
+    // separately mutable input. Distinct tuple count cannot enforce the cap.
+    std::vector<Definition> additions;
+    std::string power="seed", sum;
+    auto combine=[&](const std::string& left,const std::string& right) {
+        Definition d; d.name="u"+std::to_string(additions.size());
+        d.op="union"; d.left=left; d.right=right;
+        additions.push_back(d); return d.name;
+    };
+    for(int bits=99999;bits;bits>>=1) {
+        if(bits&1)sum=sum.empty()?power:combine(sum,power);
+        if(bits>1)power=combine(power,power);
+    }
+    const auto result=combine(sum,"extra");
+    original.add_definitions(additions);
+    original.apply({{"insert","extra",{1}}});
+    assert((original.bag(result)==Bag{{{1},100000}}));
+    // Moving the derived relation to another slot must move its count too.
+    Definition spare=seed; spare.name="spare";
+    original.add_source(spare);
+    std::vector<Definition> reordered{spare,extra,seed};
+    reordered.insert(reordered.end(),additions.begin(),additions.end());
+    std::map<std::string,std::string> reuse;
+    for(const auto& d:reordered)reuse.emplace(d.name,d.name);
+    auto next=original.prepare_reconfigured(reordered,{},reuse);
+    next->publish_reconfigured_from(original,reuse);
+    for(bool append:{false,true}) {
+        bool refused=false;
+        try {
+            if(append) {
+                next->prepare({{"insert","spare",{3}}});
+                next->append({{"insert","extra",{2}}});
+            } else next->prepare({{"insert","extra",{2}}});
+        } catch(const std::length_error& e) {
+            refused=std::string(e.what())=="derived row limit exceeded";
+        }
+        assert(refused && !next->has_prepared());
+        assert((next->bag(result)==Bag{{{1},100000}}));
+    }
+    next->prepare({{"delete","extra",{},1}});
+    next->append({{"insert","extra",{1}}});
+    assert(next->prepared_changes().at(result).empty());
+    next->rollback();
+    next->apply({{"delete","extra",{},1}});
+    assert((next->bag(result)==Bag{{{1},99999}}));
+}
+
 int main() {
     refpot::model::Definition base;
     base.name="src"; base.op="source"; base.width=2;
     Definition source=base; // preserve existing base-definition construction
     Model model({source},{},Mode::Overlay);
     for (auto mode:{Mode::Overlay,Mode::Modular}) {
+        check_logical_count(mode);
         Definition a=source,b=source,j;
         a.name="a";b.name="b";
         j.name="j";j.op="join";j.left="a";j.right="b";

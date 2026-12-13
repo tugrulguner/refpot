@@ -396,7 +396,7 @@ void operator delete[](void* ptr, std::size_t, std::align_val_t) noexcept { std:
 void operator delete(void* ptr, std::align_val_t, const std::nothrow_t&) noexcept { std::free(ptr); }
 void operator delete[](void* ptr, std::align_val_t, const std::nothrow_t&) noexcept { std::free(ptr); }
 
-static void lookup_sweep(refpot::foundation::Mode mode, bool dense) {
+static void lookup_sweep(refpot::foundation::Mode mode, bool dense, bool append=false) {
     using namespace refpot::foundation;
     Definition a,b,j;
     a.name="lines";a.op="source";a.width=2;
@@ -414,9 +414,13 @@ static void lookup_sweep(refpot::foundation::Mode mode, bool dense) {
         Model model({a,b,j},{},mode);
         model.apply(seed);
         model.prepare(update);model.rollback();
+        if(append)model.prepare({{"update","prices",{1,6}}});
         allocation_attempts=0;fail_after=cut;
         bool refused=false;
-        try {model.prepare(update);} catch(const std::bad_alloc&) {refused=true;}
+        try {
+            if(append)model.append(update);
+            else model.prepare(update);
+        } catch(const std::bad_alloc&) {refused=true;}
         disarm();
         if(refused) {
             assert(!model.has_prepared());
@@ -438,6 +442,7 @@ int main() {
         materialized_view_sweeps(mode);
         lookup_sweep(mode,false);
         lookup_sweep(mode,true);
+        lookup_sweep(mode,true,true);
         assertion_sweep(mode);
         statement_failure_sweep(mode);
         commit_failure_sweep(mode);

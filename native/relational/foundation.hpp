@@ -250,6 +250,21 @@ class Model {
         }
         return true;
     }
+    // A statement bag is bounded on each insertion. The cumulative bag may
+    // transiently exceed the limit until all cancellations have been applied.
+    static void accumulate_delta(Bag& out,const Row& row,I count,Stats& stats,bool statement) {
+        if(!count)return;
+        auto pos=out.empty()||out.rbegin()->first<row?out.end():out.lower_bound(row);
+        if(pos==out.end()||row<pos->first) {
+            if(statement&&out.size()>=200000)throw std::length_error("derived delta limit exceeded");
+            out.emplace_hint(pos,row,count);
+            ++stats.delta_key_copies;
+        } else {
+            pos->second=detail::checked(static_cast<__int128>(pos->second)+count);
+            if(!pos->second)out.erase(pos);
+        }
+    }
+
     Bag derive_statement(Candidate& c, const Definition& d,
                          const std::map<std::string,Bag>& statement_delta) const {
         const auto& local=[&](const std::string& name)->const Bag& {
@@ -261,18 +276,10 @@ class Model {
         const bool touched=binary?(!local(d.left).empty()||!local(d.right).empty()):!local(d.input).empty();
         if(!touched)return {};
         Bag out;
-        auto add=[&](const Row& row,I amount) {
-            if(!amount)return;
-            auto p=out.find(row);
-            I combined=detail::checked(static_cast<__int128>(p==out.end()?0:p->second)+amount);
-            if(!combined) {if(p!=out.end())out.erase(p);return;}
-            if(p==out.end()&&out.size()>=200000)throw std::length_error("derived delta limit exceeded");
-            if(p==out.end())++c.stats.delta_key_copies;
-            out[row]=combined;
-        };
+        auto add=[&](const Row& row,I count) {accumulate_delta(out,row,count,c.stats,true);};
         if(d.op=="map") {
             for(const auto& x:local(d.input)) {
-                maintenance_step(c.stats);Row row;
+                maintenance_step(c.stats);Row row;row.reserve(d.exprs.size());
                 for(const auto& expression:d.exprs)row.push_back(detail::eval(expression,x.first));
                 add(row,x.second);
             }
@@ -284,11 +291,17 @@ class Model {
             for(const auto& name:{d.left,d.right})for(const auto& x:local(name)){maintenance_step(c.stats);add(x.first,x.second);}
         } else if(d.op=="join") {
             if(!stream_join_change(c,d,local(d.left),local(d.right),add)) {
+                // Earlier statements can have changed the left input. Only this
+                // statement's delta matters: with no dL, each full tuple comes
+                // from one visible left row paired with one signed right row.
+                const bool single_term=local(d.left).empty();
                 std::map<Row,__int128> wide;
                 auto pair=[&](const Row& a,I ac,const Row& b,I bc) {
                     maintenance_step(c.stats);
                     if(a[d.left_key]==b[d.right_key]) {
-                        Row row=a;row.insert(row.end(),b.begin(),b.end());
+                        Row row;row.reserve(a.size()+b.size());
+                        row.insert(row.end(),a.begin(),a.end());row.insert(row.end(),b.begin(),b.end());
+                        if(single_term){add(row,detail::checked(static_cast<__int128>(ac)*bc));return;}
                         if(!wide.count(row)&&wide.size()>=200000)throw std::length_error("derived delta limit exceeded");
                         wide[row]+=static_cast<__int128>(ac)*bc;
                     }
@@ -383,7 +396,7 @@ class Model {
         auto& count=c.row_counts.at(index_.at(d.name));
         const __int128 final_rows=static_cast<__int128>(count)+row_change;
         if(final_rows<0||final_rows>100000)throw std::length_error("derived row limit exceeded");
-        for(const auto& x:out) {maintenance_step(c.stats);change(canonical_delta,x.first,x.second,c.stats);}
+        for(const auto& x:out) {maintenance_step(c.stats);accumulate_delta(canonical_delta,x.first,x.second,c.stats,false);}
         if(canonical_delta.size()>200000)throw std::length_error("derived delta limit exceeded");
         count=static_cast<I>(final_rows);
         if(mode_==Mode::Modular&&!out.empty()) {
@@ -401,25 +414,7 @@ class Model {
         if (!touched) return;
         Bag out;
         const auto& prior=state_.at(d.name);
-        auto add=[&](const Row& row,I count) {
-            if(!count)return;
-            if(out.empty()||out.rbegin()->first<row) {
-                if(out.size()>=200000)throw std::length_error("derived delta limit exceeded");
-                out.emplace_hint(out.end(),row,count);
-                ++c.stats.delta_key_copies;
-                return;
-            }
-            // Projections can reorder keys, combine duplicates, or cancel.
-            auto pos=out.lower_bound(row);
-            if(row<pos->first) {
-                if(out.size()>=200000)throw std::length_error("derived delta limit exceeded");
-                out.emplace_hint(pos,row,count);
-                ++c.stats.delta_key_copies;
-            } else {
-                pos->second=detail::checked(static_cast<__int128>(pos->second)+count);
-                if(!pos->second)out.erase(pos);
-            }
-        };
+        auto add=[&](const Row& row,I count) {accumulate_delta(out,row,count,c.stats,true);};
         if (d.op=="map") {
             for (const auto& x:delta(d.input)) {
                 maintenance_step(c.stats);

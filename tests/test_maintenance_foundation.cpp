@@ -77,6 +77,16 @@ static void check_weighted_repricing(Mode mode) {
     assert(model.prepared_changes().at("amounts").empty());
     model.commit();
     assert(model.bag("amounts")==original);
+    // A right-only statement must use the earlier, still-private left multiplicity.
+    model.prepare({{"delete","lines",{},1}});
+    model.append({{"update","prices",{1,1,3}}});
+    assert((model.preview().at("amounts")==Bag{{{3},2},{{9},1}}));
+    // Restore both sides together; cross terms must cancel exactly once.
+    model.append({{"insert","lines",{1,1}},{"update","prices",{1,1,9}}});
+    assert(model.prepared_changes().at("priced").empty());
+    assert(model.prepared_changes().at("amounts").empty());
+    model.commit();
+    assert(model.bag("amounts")==original);
     model.prepare({{"delete","lines",{},1},{"update","prices",{1,1,3}}});
     assert((model.preview().at("amounts")==Bag{{{3},2},{{9},1}}));
     model.rollback();

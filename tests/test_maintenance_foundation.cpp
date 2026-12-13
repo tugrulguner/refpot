@@ -56,6 +56,33 @@ static void check_logical_count(Mode mode) {
     assert((next->bag(result)==Bag{{{1},99999}}));
 }
 
+static void check_weighted_repricing(Mode mode) {
+    Definition lines,prices,left,right,join,project;
+    lines.name="lines";lines.op="source";lines.width=2;
+    prices.name="prices";prices.op="source";prices.width=3;
+    left.name="items";left.op="map";left.input="lines";left.exprs={{"c1"}};
+    right.name="rates";right.op="map";right.input="prices";right.exprs={{"c1"},{"c2"}};
+    join.name="priced";join.op="join";join.left="items";join.right="rates";
+    project.name="amounts";project.op="map";project.input="priced";project.exprs={{"c2"}};
+    Model model({lines,prices,left,right,join,project},{},mode);
+    model.apply({{"insert","lines",{1,1}},{"insert","lines",{2,1}},{"insert","lines",{3,2}},
+                 {"insert","prices",{1,1,9}},{"insert","prices",{2,1,9}},{"insert","prices",{3,2,3}}});
+    const Bag original{{{9},4},{{3},1}};
+    assert(model.bag("amounts")==original);
+    model.prepare({{"update","prices",{1,1,3}},{"update","prices",{2,1,3}},{"update","prices",{3,2,9}}});
+    assert((model.prepared_changes().at("priced")==Bag{
+        {{1,1,3},4},{{1,1,9},-4},{{2,2,3},-1},{{2,2,9},1}}));
+    assert((model.prepared_changes().at("amounts")==Bag{{{3},3},{{9},-3}}));
+    model.append({{"update","prices",{1,1,9}},{"update","prices",{2,1,9}},{"update","prices",{3,2,3}}});
+    assert(model.prepared_changes().at("amounts").empty());
+    model.commit();
+    assert(model.bag("amounts")==original);
+    model.prepare({{"delete","lines",{},1},{"update","prices",{1,1,3}}});
+    assert((model.preview().at("amounts")==Bag{{{3},2},{{9},1}}));
+    model.rollback();
+    assert(model.bag("amounts")==original);
+}
+
 static void check_lookup_budget(Mode mode) {
     Definition line, price;
     line.name="line";line.op="source";line.width=2;
@@ -89,6 +116,7 @@ int main() {
     Model model({source},{},Mode::Overlay);
     for (auto mode:{Mode::Overlay,Mode::Modular}) {
         check_logical_count(mode);
+        check_weighted_repricing(mode);
         check_lookup_budget(mode);
         Definition a=source,b=source,j;
         a.name="a";b.name="b";

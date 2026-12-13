@@ -396,14 +396,19 @@ void operator delete[](void* ptr, std::size_t, std::align_val_t) noexcept { std:
 void operator delete(void* ptr, std::align_val_t, const std::nothrow_t&) noexcept { std::free(ptr); }
 void operator delete[](void* ptr, std::align_val_t, const std::nothrow_t&) noexcept { std::free(ptr); }
 
-static void lookup_sweep(refpot::foundation::Mode mode) {
+static void lookup_sweep(refpot::foundation::Mode mode, bool dense) {
     using namespace refpot::foundation;
     Definition a,b,j;
     a.name="lines";a.op="source";a.width=2;
     b=a;b.name="prices";
     j.name="priced";j.op="join";j.left=a.name;j.left_key=1;j.right=b.name;j.right_key=0;
     std::vector<Mutation> seed{{"insert","prices",{1,4}}};
-    for(I i=0;i<32;++i)seed.push_back({"insert","lines",{i,i}});
+    for(I i=0;i<32;++i)seed.push_back({"insert","lines",{i,dense?1:i}});
+    Bag before,after;
+    for(I i=0;i<32;++i)if(dense||i==1) {
+        before[{i,1,1,4}]=1;
+        after[{i,1,1,5}]=1;
+    }
     const std::vector<Mutation> update{{"update","prices",{1,5}}};
     for(long cut=0;cut<1000;++cut) {
         Model model({a,b,j},{},mode);
@@ -415,14 +420,14 @@ static void lookup_sweep(refpot::foundation::Mode mode) {
         disarm();
         if(refused) {
             assert(!model.has_prepared());
-            assert((model.bag("priced")==Bag{{{1,1,1,4},1}}));
+            assert(model.bag("priced")==before);
             model.prepare(update);
         }
         allocation_attempts=0;fail_after=0;
         model.commit();
         disarm();
         assert(allocation_attempts==0);
-        assert((model.bag("priced")==Bag{{{1,1,1,5},1}}));
+        assert(model.bag("priced")==after);
         if(!refused){assert(cut>0);return;}
     }
     std::abort();
@@ -431,7 +436,8 @@ static void lookup_sweep(refpot::foundation::Mode mode) {
 int main() {
     for (const auto mode : {refpot::foundation::Mode::Overlay, refpot::foundation::Mode::Modular}) {
         materialized_view_sweeps(mode);
-        lookup_sweep(mode);
+        lookup_sweep(mode,false);
+        lookup_sweep(mode,true);
         assertion_sweep(mode);
         statement_failure_sweep(mode);
         commit_failure_sweep(mode);

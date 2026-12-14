@@ -119,7 +119,32 @@ static void check_lookup_budget(Mode mode) {
     }
 }
 
+static void check_modular_replacement() {
+    Definition src,values;
+    src.name="src";src.op="source";src.width=2;
+    values.name="vals";values.op="map";values.input="src";values.exprs={{"c1"}};
+    Model m({src,values},{},Mode::Modular);
+    m.apply({{"insert","src",{1,7}},{"insert","src",{2,7}},{"insert","src",{3,9}}});
+    // Both old keys have negative effects, but one copy of 7 survives.
+    m.prepare({{"update","src",{1,5}},{"update","src",{3,5}}});
+    assert((m.preview().at("vals")==Bag{{{7},1},{{5},2}}));
+    assert(m.candidate_stats().copied_rows==5);
+    m.rollback();
+    m.prepare({{"update","src",{1,5}},{"update","src",{2,5}},{"update","src",{3,5}}});
+    assert((m.preview().at("vals")==Bag{{{5},3}}));
+    assert(m.candidate_stats().copied_rows==3); // only the source
+    m.append({{"update","src",{1,7}}});
+    m.commit();
+    assert((m.bag("vals")==Bag{{{7},1},{{5},2}}));
+    m.prepare({{"delete","src",{},1},{"delete","src",{},2},{"delete","src",{},3}});
+    assert(m.preview().at("vals").empty());
+    assert(m.candidate_stats().copied_rows==3);
+    m.commit();
+    assert(m.bag("vals").empty());
+}
+
 int main() {
+    check_modular_replacement();
     refpot::model::Definition base;
     base.name="src"; base.op="source"; base.width=2;
     Definition source=base; // preserve existing base-definition construction

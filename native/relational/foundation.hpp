@@ -28,7 +28,7 @@ struct Stats {
 // copied_rows counts only full-bag materialization entries, NOT all vector/key copies.
 class Model {
     struct Candidate {
-        std::map<std::string, Bag> visible, changes, staged;
+        std::map<std::string, Bag> visible, changes;
         Stats stats;
         std::vector<I> row_counts;
         bool validate=true;
@@ -563,28 +563,15 @@ class Model {
             if (nonempty) throw std::logic_error("required-empty relation is nonempty");
         }
         const auto& changed=append?statement_delta:c.changes;
+        // Preserve logical work admission without visiting each effect again.
         if(mode_==Mode::Overlay)for(const auto& item:changed) {
-            if(item.second.empty())continue;
-            auto& staged=c.staged[item.first];
-            const auto& base=state_.at(item.first);
-            const auto& canonical=c.changes.at(item.first);
-            for(const auto& x:item.second) {
-                maintenance_step(c.stats);
-                if(!append) {
-                    // First preparation already iterates canonical effects in tuple order.
-                    if(x.second>0&&!base.count(x.first))staged.emplace_hint(staged.end(),x.first,x.second);
-                    continue;
-                }
-                auto current=canonical.find(x.first);
-                if(current!=canonical.end()&&current->second>0&&!base.count(x.first))
-                    staged.insert_or_assign(x.first,current->second);
-                else staged.erase(x.first);
-            }
+            c.stats.skipped_work+=item.second.size();
+            if(c.stats.rows_visited+c.stats.visibility_entries+c.stats.skipped_work>1000000)
+                throw std::length_error("maintenance work limit exceeded");
         }
         for(const auto& item:c.changes)c.stats.delta_entries+=item.second.size();
-        for(const auto& item:c.staged)c.stats.staged_insert_rows+=item.second.size();
         c.stats.publication_row_effects=c.stats.delta_entries;
-        c.stats.retained_candidate_rows=c.stats.delta_entries+c.stats.staged_insert_rows;
+        c.stats.retained_candidate_rows=c.stats.delta_entries;
         for (const auto& item:c.visible) c.stats.retained_candidate_rows+=item.second.size();
     }
 
@@ -841,23 +828,12 @@ public:
             if (!sources_only_) { evaluate(*active_,mutations,true); return; }
             auto& c=*active_;
             stage(c,mutations);
-            if (mode_==Mode::Overlay) for (const auto& m:mutations) {
-                I key=m.op=="delete"?m.key:m.row[0];
-                auto& staged=c.staged[m.table];
-                auto old=staged.lower_bound(Row{key});
-                while(old!=staged.end() && old->first[0]==key) old=staged.erase(old);
-                const auto& delta=c.changes.at(m.table);
-                const auto& base=state_.at(m.table);
-                for(auto row=delta.lower_bound(Row{key});row!=delta.end() && row->first[0]==key;++row)
-                    if(row->second>0 && !base.count(row->first)) staged.emplace(row->first,row->second);
-            }
             c.stats.source_delta_rows=0; c.stats.delta_entries=0;
             c.stats.staged_insert_rows=0; c.stats.retained_candidate_rows=0;
             for(const auto& item:c.changes) c.stats.delta_entries+=item.second.size();
-            for(const auto& item:c.staged) c.stats.staged_insert_rows+=item.second.size();
             c.stats.source_delta_rows=c.stats.delta_entries;
             c.stats.publication_row_effects=c.stats.delta_entries;
-            c.stats.retained_candidate_rows=c.stats.delta_entries+c.stats.staged_insert_rows;
+            c.stats.retained_candidate_rows=c.stats.delta_entries;
             for(const auto& item:c.visible) c.stats.retained_candidate_rows+=item.second.size();
         } catch (...) { rollback(); throw; }
     }
@@ -906,7 +882,6 @@ public:
         std::uint64_t n=0;
         for (const auto& x:active_->visible) n+=x.second.size();
         for (const auto& x:active_->changes) n+=x.second.size();
-        for (const auto& x:active_->staged) n+=x.second.size();
         return n;
     }
     void validate_constraints() const {
@@ -930,17 +905,21 @@ public:
             // All map allocation and relation preparation finished in prepare().
             for (auto& item:active_->visible) state_.at(item.first).swap(item.second);
         } else {
-            for (const auto& item:active_->changes) {
+            for (auto& item:active_->changes) {
                 auto& target=state_.at(item.first);
-                for (const auto& x:item.second) {
+                for (auto it=item.second.begin();it!=item.second.end();) {
+                    auto current=it++;
+                    const auto& x=*current;
                     auto old=target.find(x.first);
                     // Checked against this exact base during prepare; no intervening writers.
                     I count=static_cast<I>(static_cast<__int128>(old==target.end()?0:old->second)+x.second);
                     if (!count) { if (old!=target.end()) target.erase(old); }
                     else if (old!=target.end()) old->second=count;
                     else {
-                        auto node=active_->staged.at(item.first).extract(x.first);
-                        target.insert(std::move(node));
+                        // For an absent tuple the delta is its final multiplicity.
+                        // The callback has consumed the changes; both bags use
+                        // the same allocator, so transfer the node without copying.
+                        target.insert(item.second.extract(current));
                     }
                 }
             }

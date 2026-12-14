@@ -27,12 +27,40 @@ int main() {
         model.prepare({{"insert","src",{1,7,0},0}});
         model.append({{"insert","src",{2,7,0},0}});
         const auto preview=model.preview();
+        const auto& changes=model.prepared_changes();
+        const auto* inserted=&changes.at("bag").begin()->first;
+        const auto* source_row=&changes.at("src").begin()->first;
+        assert(model.active_candidate_entries()==3);
+        assert(model.candidate_stats().staged_insert_rows==0);
+        assert(model.candidate_stats().retained_candidate_rows==3);
+        bool refused=false;
+        try {
+            model.commit([&](const auto& effects){
+                assert(effects.at("bag").at({7})==2);
+                throw std::runtime_error("refused before publication");
+            });
+        } catch(const std::runtime_error&) {refused=true;}
+        assert(refused&&model.bag("src").empty()&&model.bag("bag").empty());
+        assert(model.preview()==preview);
         model.commit();
-        assert(model.snapshot()==preview); // staged absent-base node must have count 2
+        assert(model.snapshot()==preview);
+        assert(&model.bag("bag").begin()->first==inserted);
+        assert(&model.bag("src").begin()->first==source_row);
         model.prepare({{"insert","src",{3,8,0},0}});
         model.append({{"delete","src",{},3}});
         assert(model.active_candidate_entries()==0); // cancelled publication nodes reclaimed
         model.rollback();
+    }
+
+    {
+        Model model({source},{},Mode::Overlay);
+        model.prepare({{"insert","src",{1,2,3}}});
+        model.append({{"update","src",{1,2,4}},{"insert","src",{2,2,3}}});
+        assert(model.active_candidate_entries()==2);
+        const auto* row=&model.prepared_changes().at("src").begin()->first;
+        model.commit();
+        assert(&model.bag("src").begin()->first==row);
+        assert((model.bag("src")==Bag{{{1,2,4},1},{{2,2,3},1}}));
     }
 
     Definition grouped; grouped.name="grouped"; grouped.op="group";

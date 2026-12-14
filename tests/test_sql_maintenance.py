@@ -8,6 +8,27 @@ from refpot.sql import Database, SQLError
 
 
 class MaintainedSQLTests(unittest.TestCase):
+    def test_modular_replacement_skips_discarded_join_rows(self):
+        with Database(mode="modular") as db:
+            q = db.execute
+            q("CREATE TABLE lines (id INTEGER PRIMARY KEY, sku INTEGER NOT NULL)")
+            q("CREATE TABLE prices (sku INTEGER PRIMARY KEY, cents INTEGER NOT NULL)")
+            q("INSERT INTO prices VALUES (1, 4)")
+            with db.transaction():
+                for i in range(32):
+                    q("INSERT INTO lines VALUES (?, 1)", (i,))
+            q(
+                "CREATE MATERIALIZED VIEW priced AS SELECT l.id AS id, "
+                "p.cents AS cents FROM lines AS l JOIN prices AS p ON l.sku=p.sku"
+            )
+            before = db.stats()["full_bag_copied_entries"]
+            q("BEGIN")
+            q("UPDATE prices SET cents=5 WHERE sku=1")
+            self.assertEqual(q("SELECT * FROM priced").rows, tuple((i, 5) for i in range(32)))
+            self.assertEqual(db.stats()["full_bag_copied_entries"] - before, 1)
+            q("ROLLBACK")
+            self.assertEqual(q("SELECT * FROM priced").rows, tuple((i, 4) for i in range(32)))
+
     def test_price_correction_uses_staged_lines(self):
         for mode in ("overlay", "modular"):
             with self.subTest(mode=mode), Database(mode=mode) as db:

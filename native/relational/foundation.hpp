@@ -523,17 +523,26 @@ class Model {
         // Its candidate count still holds the committed logical multiplicity.
         auto& logical_rows=c.row_counts.at(index_.at(d.name));
         __int128 rows=logical_rows;
+        std::size_t removed=0;
         for (const auto& x:out) {
             maintenance_step(c.stats);rows+=x.second;
             auto old=prior.find(x.first);
             I count=detail::checked(static_cast<__int128>(old==prior.end()?0:old->second)+x.second);
             if (count<0) throw std::logic_error("negative derived multiplicity");
+            if(!count&&old!=prior.end())++removed;
         }
         if(rows<0||rows>100000)throw std::length_error("derived row limit exceeded");
         logical_rows=static_cast<I>(rows);
         if (mode_==Mode::Modular && !out.empty()) {
-            Bag& bag=materialize(c,d.name);
-            for (const auto& x:out) detail::add(bag,x.first,x.second);
+            // Every distinct old tuple must reach zero, including all copies
+            // of weighted rows. The positive effects are then the entire bag.
+            if(removed==prior.size()) {
+                auto& bag=c.visible.try_emplace(d.name).first->second;
+                for(const auto& x:out)if(x.second>0)bag.emplace_hint(bag.end(),x.first,x.second);
+            } else {
+                Bag& bag=materialize(c,d.name);
+                for(const auto& x:out)detail::add(bag,x.first,x.second);
+            }
         }
         c.changes.at(d.name)=std::move(out);
         ++c.stats.derived_nodes;

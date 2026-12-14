@@ -228,16 +228,18 @@ After the first statement prepares a private candidate, subsequent statements pr
 only their new signed effects through the declared graph. The candidate retains canonical
 net effects for publication separately from the current statement's propagation effects.
 Grouped sums/counts update affected keys from their previous candidate totals using wide
-accumulation; joins include simultaneous changes to both inputs exactly once. Publication
-nodes are refreshed only for changed tuples, including multiplicity changes and cancellation.
+accumulation; joins include simultaneous changes to both inputs exactly once. In the
+development checkout, Overlay keeps each pending insertion in the net changes rather than
+preparing a separate insertion node. After validation and any required durable write, commit
+transfers that node into the relation. A cancelled insertion leaves no node to publish.
 Modular mode retains each affected materialized bag rather than copying it again per statement.
 
 This removes cumulative derived-change replay on append, not all population-dependent work.
 The initial preparation still uses the existing evaluator. Joins still scan current candidate
 inputs; maintained absence scans its inputs and prior output to replace affected keys. Overlay
 visibility merges committed rows with accumulated effects. Catalog bookkeeping remains per
-statement. Row-count metadata is retained per relation; statement deltas and prepared insertion
-nodes also consume memory. Valid native publication remains allocation-free; parsing and
+statement. Row-count metadata is retained per relation; statement deltas and net changes
+also consume memory. Valid native publication remains allocation-free; parsing and
 returning a SQL `COMMIT` result are outside that native publication claim.
 
 ## Limits and unsupported features

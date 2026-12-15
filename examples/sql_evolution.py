@@ -1,4 +1,4 @@
-"""Unreleased SQL preview: replace a maintained definition, then reopen it."""
+"""Replace a maintained view and reopen it. Requires RefPot 0.1.2 or later."""
 
 from pathlib import Path
 from tempfile import TemporaryDirectory

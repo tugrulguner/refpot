@@ -198,10 +198,14 @@ class ReleaseContractTests(unittest.TestCase):
         self.assertNotIn("PyPI currently serves", checklist)
         self.assertIn("explicit maintainer approval", checklist)
         self.assertIn("Starting with 0.1.3", (ROOT / "docs/sql-preview.md").read_text())
-        for example in ("sql_agent.py", "sql_preview.py"):
-            intro = (ROOT / "examples" / example).read_text().splitlines()[0]
-            self.assertIn("0.1.2 or later", intro)
-            self.assertNotIn("unreleased", intro)
+        for example in ("sql_agent.py", "sql_preview.py", "sql_evolution.py", "sql_persistence.py"):
+            with self.subTest(example=example):
+                intro = (ROOT / "examples" / example).read_text().splitlines()[0]
+                self.assertNotIn("unreleased", intro.casefold())
+                self.assertIn("Requires RefPot 0.1.2 or later", intro)
+        design = (ROOT / "docs/maintained-sql-design.md").read_text().splitlines()[2]
+        self.assertNotIn("unreleased", design.casefold())
+        self.assertIn("available since RefPot 0.1.2", design)
         self.assertIn("0.1.2", text)
         self.assertIn("Requires RefPot 0.1.2 or later", text)
         for durable in (

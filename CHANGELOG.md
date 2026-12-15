@@ -10,6 +10,29 @@ preparation assembles them here. Run `make changelog-draft` to preview the next 
 
 <!-- towncrier release notes start -->
 
+## [0.1.3] - 2026-12-14
+
+### Changed
+
+- Maintain grouped totals from affected input changes on the first write, and use existing keys for the committed side of eligible maintained joins.
+- Modular SQL transactions now skip copying old derived rows when the first write replaces every tuple in a maintained relation.
+- Overlay transactions now reuse pending insertion rows at commit instead of keeping a second copy for publication.
+- Reduced first-write maintenance work when a single price update affects many order lines, while preserving individual rows and basket totals.
+- Reduced maintenance work when correcting a price after earlier changes in the same SQL transaction.
+- Repeated price changes can now find matching order lines without scanning unrelated rows in eligible maintained joins.
+- Reuse existing key lookups when maintaining equality joins against a table primary key or a grouped relation’s key. Joins without a unique right-side key still preserve all matching rows and their multiplicities.
+- SQL maintenance now uses the saved logical row count instead of recounting unchanged derived rows on the first write of a transaction.
+- SQL recovery keeps unrelated rows in place when replaying maintained-view replacements, without changing the file format.
+- SQL recovery reuses existing row bags when replaying additive schema changes instead of copying the recovered rows for each record.
+- Stream affected keys for eligible maintained joins when the right side changes, without changing persisted rows.
+- Use existing keys for eligible SQL point reads, updates and deletes, including transaction-local rows and maintained totals.
+- Use existing primary-key lookups for maintained `NOT EXISTS` checks on subsequent transaction writes. When all affected keys still exist, skip scanning the outer relation.
+
+### Fixed
+
+- Update the RefPot website for the published SQL preview with a runnable reservation example, separate API onboarding paths, and historically scoped benchmark evidence.
+
+
 ## [0.1.2] - 2026-11-16
 
 The SQL API remains experimental and separately

@@ -1,4 +1,4 @@
-"""Runnable fixture-first demo for the unreleased read-only SQL agent preview.
+"""Fixture-first read-only SQL agent demo. Requires RefPot 0.1.2 or later.
 
 Default mode uses a deterministic protocol fixture and makes no network request.
 Pass --live to opt into OpenRouter and its configured free model.

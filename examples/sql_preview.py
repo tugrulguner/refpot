@@ -1,4 +1,4 @@
-"""Ordinary SQL with the unreleased, volatile RefPot package preview.
+"""Ordinary SQL with an in-memory database. Requires RefPot 0.1.2 or later.
 
 Run with: python examples/sql_preview.py
 The existing durable refpot.Database API is separate and unchanged.

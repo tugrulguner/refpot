@@ -31,7 +31,7 @@ Three repeats per label/count (12 raw records total), same 10,000-row checkpoint
 
 ## Protocol and provenance
 
-Browse the [complete raw evidence and frozen plans](https://github.com/tugrulguner/refpot/tree/0c67ed3965ce72f9b5d547e1917bcf671e9bd09b/benchmarks/package-performance/evidence), [SHA-256 manifest](https://github.com/tugrulguner/refpot/blob/0c67ed3965ce72f9b5d547e1917bcf671e9bd09b/benchmarks/package-performance/evidence/manifest.json), and [portable offline verifier](https://github.com/tugrulguner/refpot/blob/0c67ed3965ce72f9b5d547e1917bcf671e9bd09b/benchmarks/package-performance/verify_evidence.py). The retained files include every measured configuration, not just the winning cells.
+Browse the [complete raw evidence and frozen plans](https://github.com/tugrulguner/refpot/tree/990cb36b29272e50cf92b3fecbeddc9898a55a6d/benchmarks/package-performance/evidence), [SHA-256 manifest](https://github.com/tugrulguner/refpot/blob/990cb36b29272e50cf92b3fecbeddc9898a55a6d/benchmarks/package-performance/evidence/manifest.json), and [portable offline verifier](https://github.com/tugrulguner/refpot/blob/990cb36b29272e50cf92b3fecbeddc9898a55a6d/benchmarks/package-performance/verify_evidence.py). The retained files include every measured configuration, not just the winning cells.
 
 - Baseline engine: `6cc633fac687dbdbfab211507b3d87caa5ffcd82`.
 - Candidate engine: `e784db03cf797518ec852a19e73202311eabce7f`.

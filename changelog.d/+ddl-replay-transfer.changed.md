@@ -1,1 +1,0 @@
-SQL recovery reuses existing row bags when replaying additive schema changes instead of copying the recovered rows for each record.

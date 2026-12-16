@@ -1,6 +1,6 @@
 # Maintained SQL slice: implementation contract
 
-This design note records the earlier bounded M3 maintenance slice, not the latest whole-model persistent implementation. The current source preview adds an optional persistence layer described in [sql-preview.md](sql-preview.md); it remains unreleased, is not all of M3 or M4, and does not establish broad durability, concurrency, or novelty. Preserve the fixed-schema API/storage and frozen historical research sources/evidence.
+This design note records the earlier bounded M3 maintenance slice, not the latest whole-model persistent implementation. The optional SQL persistence layer described in [sql-preview.md](sql-preview.md) has been available since RefPot 0.1.2. It remains experimental, does not complete M3 or M4, and does not establish broad durability, concurrency, or novelty. Preserve the fixed-schema API/storage and frozen historical research sources/evidence.
 
 ## Public path
 

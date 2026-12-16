@@ -18,7 +18,7 @@ class ReleaseContractTests(unittest.TestCase):
     def test_metadata_has_single_version_and_honest_platform_bounds(self) -> None:
         data = tomllib.loads((ROOT / "pyproject.toml").read_text())
         project = data["project"]
-        self.assertEqual(project["version"], "0.1.2")
+        self.assertEqual(project["version"], "0.1.3")
         self.assertEqual(project["requires-python"], ">=3.11,<3.15")
         self.assertEqual(project["license"], "MIT")
         self.assertIn("LICENSE", project["license-files"])
@@ -194,8 +194,18 @@ class ReleaseContractTests(unittest.TestCase):
         text = "\n".join(path.read_text() for path in sources)
         self.assertNotIn("not published on PyPI", text)
         self.assertIn("python -m pip install refpot", text)
-        self.assertIn("change-set is not tag-ready", text)
-        self.assertIn("PyPI currently serves 0.1.1", (ROOT / "docs/releasing.md").read_text())
+        checklist = (ROOT / "docs/releasing.md").read_text()
+        self.assertNotIn("PyPI currently serves", checklist)
+        self.assertIn("explicit maintainer approval", checklist)
+        self.assertIn("Starting with 0.1.3", (ROOT / "docs/sql-preview.md").read_text())
+        for example in ("sql_agent.py", "sql_preview.py", "sql_evolution.py", "sql_persistence.py"):
+            with self.subTest(example=example):
+                intro = (ROOT / "examples" / example).read_text().splitlines()[0]
+                self.assertNotIn("unreleased", intro.casefold())
+                self.assertIn("Requires RefPot 0.1.2 or later", intro)
+        design = (ROOT / "docs/maintained-sql-design.md").read_text().splitlines()[2]
+        self.assertNotIn("unreleased", design.casefold())
+        self.assertIn("available since RefPot 0.1.2", design)
         self.assertIn("0.1.2", text)
         self.assertIn("Requires RefPot 0.1.2 or later", text)
         for durable in (

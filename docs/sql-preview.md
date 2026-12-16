@@ -235,8 +235,12 @@ transfers that node into the relation. A cancelled insertion leaves no node to p
 Modular mode retains each affected materialized bag rather than copying it again per statement.
 
 This removes cumulative derived-change replay on append, not all population-dependent work.
-The initial preparation still uses the existing evaluator. Joins still scan current candidate
-inputs; maintained absence scans its inputs and prior output to replace affected keys. Overlay
+Starting with 0.1.3, eligible joins and `NOT EXISTS` checks use existing keys to avoid
+some scans. For example, repeated price changes can locate matching order lines without
+scanning unrelated lines. Other plans can still scan inputs or prior results. When the
+first write replaces every tuple in a derived relation, Modular builds the replacement
+directly. If even one copy of an old tuple survives, it keeps the copy-and-update path.
+Overlay
 visibility merges committed rows with accumulated effects. Catalog bookkeeping remains per
 statement. Row-count metadata is retained per relation; statement deltas and net changes
 also consume memory. Valid native publication remains allocation-free; parsing and

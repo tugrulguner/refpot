@@ -1,6 +1,5 @@
-"""Unreleased SQL persistence preview: commit, reopen and keep enforcing constraints.
+"""Commit, reopen and check SQL constraints. Requires RefPot 0.1.2 or later.
 
-Run against a source-built candidate that includes the SQL persistence extension.
 The published fixed-schema refpot.Database format is separate and unchanged.
 """
 

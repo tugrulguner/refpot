@@ -6,6 +6,11 @@ on:
   push:
     branches: [main]
   workflow_call:
+    outputs:
+      source_id:
+        value: ${{ jobs.source.outputs.source_id }}
+      sha256:
+        value: ${{ jobs.source.outputs.sha256 }}
   workflow_dispatch:
 
 permissions:
@@ -20,6 +25,9 @@ jobs:
     name: Build canonical source distribution
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      source_id: ${{ steps.upload.outputs.artifact-id }}
+      sha256: ${{ steps.digest.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -30,8 +38,13 @@ jobs:
           enable-cache: false
       - run: uv build --sdist
       - run: uv run --locked python scripts/verify_artifacts.py dist/
-      - run: (cd dist && shasum -a 256 -- ./*.tar.gz > SOURCE-SHA256SUMS)
+      - id: digest
+        working-directory: dist
+        run: |
+          shasum -a 256 -- ./*.tar.gz > SOURCE-SHA256SUMS
+          echo "sha256=$(cut -d ' ' -f1 SOURCE-SHA256SUMS)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        id: upload
         with:
           name: source-dist-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
@@ -92,14 +105,20 @@ jobs:
         with:
           version: '0.12.3'
           enable-cache: false
+      - name: Require canonical source identity
+        env:
+          SOURCE_ID: ${{ needs.source.outputs.source_id }}
+        run: '[[ "$SOURCE_ID" =~ ^[1-9][0-9]*$ ]]'
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: source-dist-${{ github.run_id }}-${{ github.run_attempt }}
+          artifact-ids: ${{ needs.source.outputs.source_id }}
           path: source
       - name: Verify and extract canonical sdist
+        env:
+          SOURCE_SHA256: ${{ needs.source.outputs.sha256 }}
         run: |
           set -euo pipefail
-          (cd source && shasum -a 256 -c SOURCE-SHA256SUMS)
+          python scripts/wheel_inputs.py source
           python -m tarfile -e source/*.tar.gz extracted
           src=$(find extracted -mindepth 1 -maxdepth 1 -type d)
           echo "SOURCE_ROOT=$src" >> "$GITHUB_ENV"
@@ -144,7 +163,7 @@ jobs:
           "$install" examples/sql_agent.py
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: wheel-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.platform }}-cp${{ matrix.python }}
+          name: wheel-${{ github.run_id }}-${{ needs.source.outputs.source_id }}-${{ matrix.platform }}-cp${{ matrix.python }}
           path: wheelhouse/*.whl
           if-no-files-found: error
           retention-days: 7

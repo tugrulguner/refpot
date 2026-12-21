@@ -40,20 +40,27 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Require canonical source identity
+        env:
+          SOURCE_ID: ${{ needs.wheels.outputs.source_id }}
+        run: '[[ "$SOURCE_ID" =~ ^[1-9][0-9]*$ ]]'
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: wheel-${{ github.run_id }}-${{ github.run_attempt }}-*
-          path: dist
-          merge-multiple: true
+          pattern: wheel-${{ github.run_id }}-${{ needs.wheels.outputs.source_id }}-*
+          path: lanes
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: source-dist-${{ github.run_id }}-${{ github.run_attempt }}
+          artifact-ids: ${{ needs.wheels.outputs.source_id }}
           path: dist/
       - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
           version: '0.12.3'
           enable-cache: false
-      - run: (cd dist && shasum -a 256 -c SOURCE-SHA256SUMS)
+      - name: Check canonical source and collect all eight tested wheels
+        env:
+          SOURCE_ID: ${{ needs.wheels.outputs.source_id }}
+          SOURCE_SHA256: ${{ needs.wheels.outputs.sha256 }}
+        run: python3 scripts/wheel_inputs.py dist lanes
       - run: uv run --locked python scripts/verify_artifacts.py dist/
       - run: uv run --locked twine check dist/*.whl dist/*.tar.gz
       - name: Write SHA-256 manifest

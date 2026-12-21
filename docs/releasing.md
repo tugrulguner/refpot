@@ -18,3 +18,9 @@ No tag or publication is part of routine release preparation. Confirm the exact 
 `.github/workflows/deploy-website.yml` builds and tests the static website before deploying `website/wrangler.toml` from `main`. Its production environment must be configured with the repository variable `CLOUDFLARE_ACCOUNT_ID` and secret `CLOUDFLARE_API_TOKEN` for a durable, least-privilege deployment identity. Never copy a local OAuth session token into Actions.
 
 The Cloudflare deployment was previously verified. Before changing deployment ownership, check the existing Worker integration so Workers Builds and Actions do not compete for the same production hostname. After deployment, verify the exact source commit and public HTTPS content independently.
+
+## Retrying a missing wheel
+
+If a runner never started or a wheel failed before upload, check the failure and use **Re-run failed jobs** on the same run and commit. The original source job must have succeeded. Its immutable artifact ID selects the archive and namespaces the tested wheels. Each consumer checks the source bytes against the producer digest. Release assembly requires exactly one wheel per supported Python and platform for that source.
+
+Do not retry a successful wheel in isolation: its upload name is already taken. If the source or any required successful artifact has expired, the producer outputs are unavailable, or a failed job already uploaded its wheel, use a full rebuild before publication. A new source gets a new artifact ID. Never mix builds or rerun publication blindly: check PyPI and GitHub for existing files first. This procedure covers wheel failures, not retries of a publish or GitHub Release job.

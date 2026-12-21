@@ -91,6 +91,75 @@ class ReleaseContractTests(unittest.TestCase):
             )
             self.assertNotEqual(bad.returncode, 0)
 
+    def test_wheel_collection_rejects_incomplete_or_mismatched_inputs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dist = root / "dist"
+            dist.mkdir()
+            source = dist / "refpot-1.2.3.tar.gz"
+            source.write_bytes(b"source")
+            digest = hashlib.sha256(source.read_bytes()).hexdigest()
+            manifest = dist / "SOURCE-SHA256SUMS"
+            manifest.write_text(f"{digest}  ./{source.name}\n")
+            lanes = root / "lanes"
+            for minor in range(11, 15):
+                for platform, tag in (
+                    ("macos_arm64", "macosx_11_0_arm64"),
+                    ("manylinux_x86_64", "manylinux_2_28_x86_64"),
+                ):
+                    lane = lanes / f"wheel-42-88-{platform}-cp3.{minor}"
+                    lane.mkdir(parents=True)
+                    wheel = lane / f"refpot-1.2.3-cp3{minor}-cp3{minor}-{tag}.whl"
+                    wheel.write_bytes(b"wheel")
+
+            def collect(**override: str) -> int:
+                env = dict(os.environ, SOURCE_SHA256=digest, SOURCE_ID="88", GITHUB_RUN_ID="42")
+                env.update(override)
+                return subprocess.run(
+                    [sys.executable, str(ROOT / "scripts/wheel_inputs.py"), str(dist), str(lanes)],
+                    env=env,
+                    capture_output=True,
+                ).returncode
+
+            self.assertNotEqual(collect(SOURCE_ID=""), 0)
+            self.assertNotEqual(collect(SOURCE_ID="99"), 0)
+            self.assertNotEqual(collect(GITHUB_RUN_ID="51"), 0)
+            source.write_bytes(b"changed")
+            manifest.write_text(
+                f"{hashlib.sha256(source.read_bytes()).hexdigest()}  ./{source.name}\n"
+            )
+            self.assertNotEqual(collect(), 0)
+            source.write_bytes(b"source")
+            self.assertNotEqual(collect(), 0)
+            manifest.write_text(f"{digest}  ./{source.name}\n")
+            target = lanes / "wheel-42-88-macos_arm64-cp3.11"
+            original = next(target.iterdir())
+            extra = target / "refpot-1.2.3-cp312-cp312-macosx_11_0_arm64.whl"
+            extra.write_bytes(b"duplicate")
+            self.assertNotEqual(collect(), 0)
+            original.unlink()
+            self.assertNotEqual(collect(), 0)
+            extra.unlink()
+            self.assertNotEqual(collect(), 0)
+            target.rmdir()
+            self.assertNotEqual(collect(), 0)
+            target.mkdir()
+            original.write_bytes(b"wheel")
+            self.assertFalse(list(dist.glob("*.whl")))
+            self.assertEqual(collect(), 0)
+            self.assertEqual(len(list(dist.glob("*.whl"))), 8)
+
+    def test_retry_uses_original_source_not_consumer_attempt(self) -> None:
+        wheels = (ROOT / ".github/workflows/wheels.yml").read_text()
+        producer, consumers = wheels.split("\n  wheel:\n")
+        self.assertNotIn("github.run_attempt", consumers)
+        self.assertIn("source_id: ${{ steps.upload.outputs.artifact-id }}", producer)
+        self.assertIn("artifact-ids: ${{ needs.source.outputs.source_id }}", consumers)
+        self.assertIn("SOURCE_SHA256: ${{ needs.source.outputs.sha256 }}", consumers)
+        self.assertIn(
+            "wheel-${{ github.run_id }}-${{ needs.source.outputs.source_id }}-", consumers
+        )
+
     def test_release_routes_exact_wheels_sdist_and_avoids_artifact_collisions(self) -> None:
         wheels = (ROOT / ".github/workflows/wheels.yml").read_text()
         release = (ROOT / ".github/workflows/release.yml").read_text()
@@ -99,7 +168,14 @@ class ReleaseContractTests(unittest.TestCase):
         self.assertIn("needs: source", wheels)
         self.assertIn("package-dir: ${{ env.SOURCE_ROOT }}", wheels)
         self.assertIn('"$SOURCE_ROOT"/tests/test_database.py', wheels)
-        self.assertIn("source-dist-${{ github.run_id }}-${{ github.run_attempt }}", release)
+        assembly = release.split("\n  artifacts:\n")[1].split("Write SHA-256 manifest")[0]
+        self.assertNotIn("github.run_attempt", assembly)
+        self.assertNotIn("merge-multiple: true", assembly)
+        self.assertIn("artifact-ids: ${{ needs.wheels.outputs.source_id }}", assembly)
+        self.assertIn(
+            "pattern: wheel-${{ github.run_id }}-${{ needs.wheels.outputs.source_id }}-*", assembly
+        )
+        self.assertIn("python3 scripts/wheel_inputs.py dist lanes", assembly)
         self.assertNotIn("uv build --sdist", release)
         self.assertIn("uv build", ci)
         self.assertIn("twine check dist/*.whl dist/*.tar.gz", ci)

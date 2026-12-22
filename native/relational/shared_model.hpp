@@ -50,6 +50,14 @@ class SharedModel {
         next->borrowed_=this;
         return next;
     }
+    struct AppendPlan {};
+    SharedModel(AppendPlan,const SharedModel& current,const std::vector<foundation::Definition>& defs)
+      :plan_(compile_shared_plan(defs,current.plan_.required)),mode_(current.mode_),borrowed_(&current) {
+        // Compilation canonicalizes in definition order, keeping the first
+        // representative. Appending cannot rename or split an existing node.
+        for(const auto& d:current.plan_.physical_definitions)reuse_.emplace(d.name,d.name);
+        model_=current.model_->prepare_reconfigured(plan_.physical_definitions,canonical_required(),reuse_);
+    }
     void swap(SharedModel& other) noexcept {
         using std::swap;swap(plan_,other.plan_);swap(model_,other.model_);swap(mode_,other.mode_);swap(borrowed_,other.borrowed_);swap(reuse_,other.reuse_);
     }
@@ -152,7 +160,9 @@ public:
     }
     void add_required_empty(const std::string& name){add_required_empty(name,[](const auto&){});}
     template<class F>void add_definitions(const std::vector<foundation::Definition>& additions,F&& before_publish) {
-        auto defs=plan_.logical_definitions;defs.insert(defs.end(),additions.begin(),additions.end());auto next=reconfigure(defs);
+        auto defs=plan_.logical_definitions;
+        defs.insert(defs.end(),additions.begin(),additions.end());
+        std::unique_ptr<SharedModel> next(new SharedModel(AppendPlan{},*this,defs));
         std::map<std::string,foundation::Bag> added;std::map<std::string,std::size_t> index;
         for(std::size_t i=0;i<defs.size();++i)index.emplace(defs[i].name,i);
         for(const auto& d:additions)added.emplace(d.name,next->bag(d.name));

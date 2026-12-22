@@ -96,7 +96,6 @@ inline bool cmp(I a,const std::string& c,I b) {
 class Model {
     std::vector<Definition> defs_;
     std::map<std::string,std::size_t> index_;
-    std::map<std::string,std::size_t> widths_;
     std::vector<std::string> required_;
     std::map<std::string,Bag> bags_;
     std::uint64_t epoch_=0;
@@ -105,9 +104,6 @@ class Model {
     static void valid_name(const std::string& n) {
         if(n.empty()||n[0]<'a'||n[0]>'z') throw std::invalid_argument("invalid relation name");
         for(char c:n) if(!((c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='_')) throw std::invalid_argument("invalid relation name");
-    }
-    std::size_t parent(const std::string& n) const {
-        auto i=widths_.find(n); if(i==widths_.end()) throw std::invalid_argument("parent must precede definition"); return i->second;
     }
     static void column(std::size_t c,std::size_t w) { if(c>=w) throw std::invalid_argument("column outside relation width"); }
     static Bag combine(const Bag& a,const Bag& b) {
@@ -179,11 +175,19 @@ class Model {
         ++st.derived_nodes;
     }
 public:
-    explicit Model(std::vector<Definition> defs,std::vector<std::string> required_empty)
-      : defs_(std::move(defs)),required_(std::move(required_empty)) {
-        for(std::size_t i=0;i<defs_.size();++i) {
-            const auto& d=defs_[i]; valid_name(d.name);
-            if(index_.count(d.name)) throw std::invalid_argument("duplicate relation");
+    // Bind either model or extended relational definitions without owning rows.
+    template<class D>
+    static std::map<std::string,std::size_t> bind_widths(
+            const std::vector<D>& defs,const std::vector<std::string>& required) {
+        std::map<std::string,std::size_t> widths;
+        auto parent=[&](const std::string& n) {
+            auto i=widths.find(n);
+            if(i==widths.end()) throw std::invalid_argument("parent must precede definition");
+            return i->second;
+        };
+        for(const Definition& d:defs) {
+            valid_name(d.name);
+            if(widths.count(d.name)) throw std::invalid_argument("duplicate relation");
             std::size_t w=0;
             if(d.op=="source") { if(!d.width) throw std::invalid_argument("source width must be positive"); w=d.width; }
             else if(d.op=="map") { auto in=parent(d.input); if(d.exprs.empty()) throw std::invalid_argument("map requires expressions"); for(const auto& e:d.exprs) detail::expr_width(e,in); w=d.exprs.size(); }
@@ -192,9 +196,18 @@ public:
             else if(d.op=="union") { auto l=parent(d.left),r=parent(d.right); if(l!=r) throw std::invalid_argument("union widths differ"); w=l; }
             else if(d.op=="group") { auto in=parent(d.input); column(d.key,in); column(d.value_column,in); w=3; }
             else throw std::invalid_argument("unknown relation operator");
-            index_[d.name]=i; widths_[d.name]=w; bags_[d.name]=Bag{};
+            widths.emplace(d.name,w);
         }
-        for(const auto& n:required_) { valid_name(n); if(!index_.count(n)) throw std::invalid_argument("unknown required-empty relation"); }
+        for(const auto& n:required) { valid_name(n); if(!widths.count(n)) throw std::invalid_argument("unknown required-empty relation"); }
+        return widths;
+    }
+    explicit Model(std::vector<Definition> defs,std::vector<std::string> required_empty)
+      : defs_(std::move(defs)),required_(std::move(required_empty)) {
+        (void)bind_widths(defs_,required_);
+        for(std::size_t i=0;i<defs_.size();++i) {
+            index_.emplace(defs_[i].name,i);
+            bags_.try_emplace(defs_[i].name);
+        }
     }
     void apply(const std::vector<Mutation>& mutations) {
         if(epoch_==std::numeric_limits<std::uint64_t>::max()) throw std::overflow_error("epoch exhausted");

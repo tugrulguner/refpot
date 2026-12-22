@@ -4,7 +4,47 @@
 #include <stdexcept>
 using namespace refpot::relational;
 using namespace refpot::foundation;
+static void append_to_shared_prefix(Mode mode) {
+    Definition s; s.name="s"; s.op="source"; s.width=2;
+    Definition alias; alias.name="alias"; alias.op="map"; alias.input="s";
+    alias.exprs={{"c0"},{"c1"}};
+    Definition f; f.name="f"; f.op="filter"; f.input="alias"; f.column=1; f.cmp="ge"; f.value=0;
+    SharedModel m({s,alias,f},{},mode);
+    m.apply({{"insert","s",{1,5},0},{"insert","s",{2,5},0}});
+    const auto* source=&*m.bag("s").begin();
+    const auto* filtered=&*m.bag("f").begin();
+    const auto epoch=m.epoch();
+    Definition same=f; same.name="same"; same.input="s";
+    Definition projected; projected.name="projected"; projected.op="map";
+    projected.input="same"; projected.exprs={{"c1"}};
+    int callbacks=0;
+    auto inspect=[&](const auto& defs,const auto& index,const auto& added) {
+        ++callbacks;
+        assert(defs.size()==5 && index.at("projected")==4);
+        assert(added.size()==2 && added.at("same")==m.bag("f"));
+        assert(added.at("projected").at({5})==2);
+        assert(m.logical_definitions().size()==3 && m.epoch()==epoch);
+    };
+    try {
+        m.add_definitions({same,projected},[&](const auto& defs,const auto& index,const auto& added) {
+            inspect(defs,index,added);
+            throw std::runtime_error("refuse append");
+        });
+        assert(false);
+    } catch(const std::runtime_error&) {}
+    assert(callbacks==1 && m.epoch()==epoch && m.logical_definitions().size()==3);
+    assert(&*m.bag("f").begin()==filtered && &*m.bag("s").begin()==source);
+    m.add_definitions({same,projected},inspect);
+    assert(callbacks==2 && m.physical_definitions().size()==3);
+    assert(&m.bag("same")==&m.bag("f") && &*m.bag("same").begin()==filtered);
+    assert(&*m.bag("alias").begin()==source);
+    m.apply({{"update","s",{2,-1},0}});
+    assert(m.bag("projected").at({5})==1 && m.bag("same").size()==1);
+}
+
 int main() {
+    append_to_shared_prefix(Mode::Modular);
+    append_to_shared_prefix(Mode::Overlay);
     Definition s; s.name="s";s.op="source";s.width=2;
     Definition a;a.name="a";a.op="map";a.input="s";a.exprs={{"c0"},{"c1"}};
     Definition b=a;b.name="b";

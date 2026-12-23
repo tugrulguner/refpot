@@ -52,15 +52,6 @@ class Model {
         if(stats.rows_visited+stats.visibility_entries+stats.skipped_work>1000000)throw std::length_error("maintenance work limit exceeded");
     }
 
-    static void validate_column_references(const std::vector<Definition>& defs) {
-        std::map<std::string,std::size_t> widths;
-        for(const auto& d:defs) {
-            std::size_t width=d.op=="source"?d.width:d.op=="map"?d.exprs.size():d.op=="group"?3:
-                d.op=="join"?widths.at(d.left)+widths.at(d.right):widths.at(d.op=="filter"?d.input:d.left);
-            if(d.right_column&&(d.op!="filter"||*d.right_column>=width))throw std::invalid_argument("filter column out of bounds");
-            widths.emplace(d.name,width);
-        }
-    }
 
     static void change(Bag& bag, const Row& row, I amount, Stats& stats) {
         if (amount && !bag.count(row)) ++stats.delta_key_copies;
@@ -585,13 +576,18 @@ class Model {
     }
 
 public:
+    static void validate_catalog(const std::vector<Definition>& defs,const std::vector<std::string>& required) {
+        if(defs.size()>1024)throw std::length_error("catalog definition limit exceeded");
+        const auto widths=refpot::model::Model::bind_widths(defs,required);
+        // Check extensions last to preserve the binder's first error.
+        for(const auto& d:defs) {
+            if(d.right_column&&(d.op!="filter"||*d.right_column>=widths.at(d.name)))
+                throw std::invalid_argument("filter column out of bounds");
+        }
+    }
     explicit Model(std::vector<Definition> defs,std::vector<std::string> required,Mode mode=Mode::Overlay)
       : defs_(std::move(defs)),required_(std::move(required)),mode_(mode) {
-        if(defs_.size()>1024)throw std::length_error("catalog definition limit exceeded");
-        // Reuse the established binder's declared integer fragment, not its mutable storage.
-        std::vector<refpot::model::Definition> base_defs; for(const auto& d:defs_) base_defs.push_back(d);
-        refpot::model::Model validate(std::move(base_defs),required_);
-        validate_column_references(defs_);
+        validate_catalog(defs_,required_);
         for (std::size_t i=0;i<defs_.size();++i) {
             index_.emplace(defs_[i].name,i); state_.emplace(defs_[i].name,Bag{});
             row_counts_.push_back(0);
@@ -769,10 +765,7 @@ public:
             if(d.op=="source" || d.name.empty() || index.count(d.name)) throw std::invalid_argument("invalid or duplicate derived definition");
             index.emplace(d.name,defs.size());defs.push_back(d);
         }
-        std::vector<refpot::model::Definition> base_defs;
-        for(const auto& d:defs)base_defs.push_back(d);
-        refpot::model::Model check(std::move(base_defs),{});
-        validate_column_references(defs);
+        validate_catalog(defs,{});
         std::map<std::string,Bag> added;
         auto counts=row_counts_;counts.reserve(defs.size());
         std::size_t visits=0;

@@ -26,4 +26,31 @@ int main(){
  assert(binary.logical_to_physical.at("anti")==binary.logical_to_physical.at("anti2"));
  Definition bad=f; bad.name="bad"; bad.right_column=9;
  bool threw=false; try { (void)refpot::relational::compile_shared_plan({a,b,bad},{}); } catch(const std::exception&) {threw=true;} assert(threw);
+ // A duplicate filter still counts toward the logical limit before folding.
+ std::vector<Definition> logical{a};
+ for(int i=0;i<1023;++i) {
+     auto alias=f; alias.name="v"+std::to_string(i); logical.push_back(alias);
+ }
+ assert(refpot::relational::compile_shared_plan(logical,{"v1022"}).physical_definitions.size()==2);
+ logical.push_back(a);
+ try { (void)refpot::relational::compile_shared_plan(logical,{}); assert(false); }
+ catch(const std::length_error& e) { assert(std::string(e.what())=="catalog definition limit exceeded"); }
+ // Base binding (including required names) precedes extended column validation.
+ auto reject=[](const std::vector<Definition>& defs,const std::vector<std::string>& required,
+                const std::string& error) {
+     for(int path=0;path<3;++path) {
+         try {
+             if(path==0) Model::validate_catalog(defs,required);
+             else if(path==1) (void)Model(defs,required);
+             else (void)refpot::relational::compile_shared_plan(defs,required);
+             assert(false);
+         } catch(const std::invalid_argument& e) { assert(e.what()==error); }
+     }
+ };
+ reject({a,bad,a},{},"duplicate relation");
+ reject({a,bad},{"missing"},"unknown required-empty relation");
+ reject({a,bad},{},"filter column out of bounds");
+ Definition identity; identity.name="identity"; identity.op="map";
+ identity.input="a"; identity.exprs={{"c0"},{"c1"}}; identity.right_column=0;
+ reject({a,identity},{},"filter column out of bounds");
 }

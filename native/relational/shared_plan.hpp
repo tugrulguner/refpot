@@ -21,7 +21,7 @@ inline auto definition_signature(const foundation::Definition& d) {
 inline SharedPlan compile_shared_plan(const std::vector<foundation::Definition>& logical,
                                       const std::vector<std::string>& required) {
     // Validate the logical graph before optimization can hide invalid definitions.
-    foundation::Model validated(logical, required);
+    foundation::Model::validate_catalog(logical, required);
     SharedPlan out;
     out.logical_definitions = logical;
     out.required = required;

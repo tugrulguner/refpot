@@ -28,6 +28,8 @@ struct Stats {
 // copied_rows counts only full-bag materialization entries, NOT all vector/key copies.
 class Model {
     struct Candidate {
+        std::map<std::string,std::vector<std::size_t>> routes;
+        bool routes_checked=false;
         std::map<std::string, Bag> visible, changes;
         Stats stats;
         std::vector<I> row_counts;
@@ -43,6 +45,7 @@ class Model {
     Stats stats_;
     Mode mode_;
     bool sources_only_=true;
+
     mutable std::uint64_t source_mutation_applications_=0, materialized_entries_=0, maintenance_steps_=0;
     std::unique_ptr<Candidate> active_;
 
@@ -539,6 +542,28 @@ class Model {
         ++c.stats.derived_nodes;
     }
 
+    // An append with one changed source can follow its unary descendants in
+    // definition order. Keep the ordinary evaluator for converging graphs.
+    void prepare_routes(Candidate& c) const {
+        c.routes_checked=true;
+        std::size_t sources=0;
+        for(const auto& d:defs_) {
+            if(d.op=="source")++sources;
+            else if(d.op!="map"&&d.op!="filter"&&d.op!="group")return;
+        }
+        if(sources<2)return;
+        std::vector<std::vector<std::size_t>*> route;
+        route.reserve(defs_.size());
+        for(std::size_t i=0;i<defs_.size();++i) {
+            const auto& d=defs_[i];
+            if(d.op=="source")route.push_back(&c.routes[d.name]);
+            else {
+                auto* branch=route.at(index_.at(d.input));
+                branch->push_back(i);
+                route.push_back(branch);
+            }
+        }
+    }
     void evaluate(Candidate& c,const std::vector<Mutation>& mutations, bool append=false) const {
         if (epoch_==std::numeric_limits<std::uint64_t>::max()) throw std::overflow_error("epoch exhausted");
         std::map<std::string,Bag> statement_delta;
@@ -552,9 +577,19 @@ class Model {
         } else {
             c.stats={};
             stage(c,mutations,&statement_delta);
-            for (const auto& d:defs_) {
-                if(d.op=="source") c.stats.source_delta_rows+=statement_delta[d.name].size();
-                else statement_delta[d.name]=derive_statement(c,d,statement_delta);
+            if(!c.routes_checked)prepare_routes(c);
+            if(!c.routes.empty()&&statement_delta.size()==1) {
+                const auto& source=*statement_delta.begin();
+                c.stats.source_delta_rows=source.second.size();
+                for(auto i:c.routes.at(source.first)) {
+                    const auto& d=defs_[i];
+                    statement_delta[d.name]=derive_statement(c,d,statement_delta);
+                }
+            } else {
+                for (const auto& d:defs_) {
+                    if(d.op=="source") c.stats.source_delta_rows+=statement_delta[d.name].size();
+                    else statement_delta[d.name]=derive_statement(c,d,statement_delta);
+                }
             }
         }
         if (c.validate) for (const auto& name:required_) {

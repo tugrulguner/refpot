@@ -42,7 +42,42 @@ static void append_to_shared_prefix(Mode mode) {
     assert(m.bag("projected").at({5})==1 && m.bag("same").size()==1);
 }
 
+static void interleaved_branches(Mode mode) {
+    Definition a; a.name="a"; a.op="source"; a.width=2;
+    Definition b=a; b.name="b";
+    Definition f; f.name="f"; f.op="filter"; f.input="a"; f.column=1; f.cmp="gt"; f.value=0;
+    Definition g; g.name="g"; g.op="group"; g.input="b"; g.key=1; g.value_column=0;
+    Definition p; p.name="p"; p.op="map"; p.input="f"; p.exprs={{"c1"}};
+    Definition alias=p; alias.name="alias";
+    Definition bad=f; bad.name="bad"; bad.input="g"; bad.value=10;
+    SharedModel m({a,f,b,g,p,alias,bad},{"bad"},mode);
+    m.prepare({{"insert","a",{1,3},0}});
+    m.append({{"insert","b",{2,4},0}});
+    m.append({{"insert","a",{2,3},0}});
+    auto view=m.preview();
+    assert(view.at("g").at({4,2,1})==1 && view.at("alias").at({3})==2);
+    // A statement spanning both roots must not lose either branch.
+    m.append({{"delete","a",{},2},{"insert","b",{3,4},0}});
+    m.append({{"update","a",{1,0},0}});
+    view=m.preview();
+    assert(view.at("p").empty() && view.at("g").at({4,5,2})==1);
+    assert(m.prepared_changes().at("alias").empty());
+    m.commit();
+    const auto before=m.snapshot();
+    m.prepare({{"update","a",{1,7},0}});
+    try { m.append({{"insert","b",{9,4},0}}); assert(false); }
+    catch(const std::logic_error& e) { assert(std::string(e.what())=="required-empty relation is nonempty"); }
+    assert(!m.has_prepared() && m.snapshot()==before);
+    m.prepare({{"delete","b",{},3}});
+    m.append({{"update","a",{1,8},0}});
+    assert(m.preview().at("alias").at({8})==1);
+    m.rollback();
+    assert(m.snapshot()==before);
+}
+
 int main() {
+    interleaved_branches(Mode::Modular);
+    interleaved_branches(Mode::Overlay);
     append_to_shared_prefix(Mode::Modular);
     append_to_shared_prefix(Mode::Overlay);
     Definition s; s.name="s";s.op="source";s.width=2;

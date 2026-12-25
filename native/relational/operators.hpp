@@ -25,7 +25,7 @@ struct BoundPredicate {
         else throw std::invalid_argument("unsupported comparison");
         return {column,c,value};
     }
-    bool matches(const Row& row) const noexcept {
+    template<class R> bool matches(const R& row) const noexcept {
         I input=row[column]; // columns bound against the declared row width
         I value=right_column?row[*right_column]:this->value;
         switch(operation) {

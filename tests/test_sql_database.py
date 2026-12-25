@@ -9,6 +9,51 @@ from unittest import mock
 
 
 class SQLPackageTests(unittest.TestCase):
+    def test_join_reads_borrow_inputs_but_own_weighted_results(self):
+        from refpot.sql import Database
+
+        for mode in ("overlay", "modular"):
+            with self.subTest(mode=mode), Database(mode=mode) as db:
+                execute = db.execute
+                execute("CREATE TABLE a (id INTEGER PRIMARY KEY, k INTEGER NOT NULL)")
+                execute(
+                    "CREATE TABLE b (id INTEGER PRIMARY KEY, v INTEGER NOT NULL, k INTEGER NOT NULL)"
+                )
+                with db.transaction():
+                    for i in range(40):
+                        execute("INSERT INTO a VALUES (?, ?)", (i, i % 2))
+                    execute("INSERT INTO b VALUES (1, 8, 0)")
+                    execute("INSERT INTO b VALUES (2, 9, 1)")
+                execute("CREATE MATERIALIZED VIEW keys AS SELECT k FROM a WHERE id >= 0")
+                query = (
+                    "SELECT x.k, y.v FROM keys AS x JOIN b AS y ON y.k = x.k "
+                    "WHERE y.v > x.k ORDER BY x.k"
+                )
+                saved = execute(query)
+                execute("BEGIN")
+                execute("UPDATE b SET v=12 WHERE id=1")
+                self.assertEqual(execute(query).rows, ((0, 12),) * 20 + ((1, 9),) * 20)
+                execute("ROLLBACK")
+                self.assertEqual(
+                    execute("SELECT k FROM keys ORDER BY k").rows, ((0,),) * 20 + ((1,),) * 20
+                )
+                self.assertEqual(execute(query).rows, saved.rows)
+            self.assertEqual(saved.rows, ((0, 8),) * 20 + ((1, 9),) * 20)
+
+    def test_unmatched_join_pairs_still_consume_the_query_budget(self):
+        from refpot.sql import Database, SQLError
+
+        with Database() as db:
+            db.execute("CREATE TABLE a (id INTEGER PRIMARY KEY, k INTEGER NOT NULL)")
+            with db.transaction():
+                for i in range(1000):
+                    db.execute("INSERT INTO a VALUES (?, -1)", (i,))
+            query = "SELECT COUNT(*) FROM a AS x JOIN a AS y ON y.k = x.id"
+            with self.assertRaisesRegex(SQLError, "query work budget exceeded"):
+                db.execute(query)
+            db.execute("DELETE FROM a WHERE id=999")
+            self.assertEqual(db.execute(query).rows, ((0,),))
+
     def test_point_access_uses_the_candidate_key_for_reads_and_mutations(self):
         from refpot.sql import Database
 

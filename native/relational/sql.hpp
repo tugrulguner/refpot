@@ -233,6 +233,32 @@ private:
         if(key)model_->scan_key(tables_[n].name,*key,std::move(fn));
         else scan(n,std::move(fn));
     }
+    // Bound columns refer to the concatenation, but neither input is copied.
+    // Only synchronous consumers may borrow the two rows from scan().
+    struct JoinedRow {
+        const Row& a;
+        const Row& b;
+        I operator[](std::size_t i) const noexcept {
+            return i<a.size()?a[i]:b[i-a.size()];
+        }
+    };
+    template<class Emit>
+    void scan_join(const Source& outer,const Source& inner,std::size_t left,
+                   std::size_t right,Budget& budget,Emit& emit) const {
+        if(left>=inner.offset)std::swap(left,right);
+        right-=inner.offset;
+        scan(outer.table,[&](const Row& a,I ac) {
+            budget.step();if(ac<=0)throw std::logic_error("invalid relation multiplicity");
+            scan(inner.table,[&](const Row& b,I bc) {
+                // Charge nonmatches too: the query limit counts examined pairs.
+                budget.step();if(bc<=0)throw std::logic_error("invalid relation multiplicity");
+                if(a[left]==b[right])
+                    emit(JoinedRow{a,b},foundation::detail::checked(static_cast<__int128>(ac)*bc));
+                return true;
+            });
+            return true;
+        });
+    }
     std::size_t bind(const syntax::Ref& r,const std::vector<Source>& sources)const {
         std::optional<std::size_t> result;
         for(const auto& s:sources) {
@@ -258,7 +284,7 @@ private:
         }while(p.match("and"));
         return result;
     }
-    bool matches(const Row& row,const std::vector<Predicate>& where) const {
+    template<class R> bool matches(const R& row,const std::vector<Predicate>& where) const {
         for(const auto& w:where){++predicate_tests_;if(!w.matches(row))return false;}return true;
     }
     std::uint64_t statement_mutations_=0;
@@ -554,7 +580,7 @@ private:
             excluded.insert(row[absence->inner_key]);return true;
         });
         if(aggregate&&!group)groups.emplace(0,Accumulator{0,std::vector<relational::Aggregate>(items.size())});
-        auto emit=[&](const Row& row,I multiplicity) {
+        auto emit=[&](const auto& row,I multiplicity) {
             if(absence&&excluded.count(row[absence->outer_key]))return;
             if(!matches(row,where))return;
             if(aggregate||group) {
@@ -565,16 +591,24 @@ private:
                 for(std::size_t j=0;j<items.size();++j)if(items[j].kind=="sum")it->second.sums[j].add(row[items[j].column],multiplicity);
             }else {
                 if(multiplicity<0||static_cast<std::uint64_t>(multiplicity)>100000-result.rows.size())throw std::runtime_error("result limit exceeded");
-                std::vector<std::optional<I>> projected;for(const auto& item:items)projected.push_back(row[item.column]);
-                for(I n=0;n<multiplicity;++n){budget.step();result.rows.push_back(projected);}
+                // Fill the first owned result directly. Additional copies of a
+                // weighted row use its index, never a reference across growth.
+                const auto first=result.rows.size();
+                for(I n=0;n<multiplicity;++n) {
+                    budget.step();
+                    if(n)result.rows.push_back(result.rows[first]);
+                    else {
+                        auto& projected=result.rows.emplace_back();
+                        projected.reserve(items.size());
+                        for(const auto& item:items)projected.emplace_back(row[item.column]);
+                    }
+                }
             }
         };
-        scan_bound(sources[0].table,key,[&](const Row& a,I ac) {
-            budget.step();if(ac<=0)throw std::logic_error("invalid relation multiplicity");
-            if(joined)scan(sources[1].table,[&](const Row& b,I bc) {
-                budget.step();if(bc<=0)throw std::logic_error("invalid relation multiplicity");
-                Row row=a;row.insert(row.end(),b.begin(),b.end());if(row[left]==row[right])emit(row,foundation::detail::checked(static_cast<__int128>(ac)*bc));return true;
-            });else emit(a,ac);
+        if(joined)scan_join(sources[0],sources[1],left,right,budget,emit);
+        else scan_bound(sources[0].table,key,[&](const Row& row,I count) {
+            budget.step();if(count<=0)throw std::logic_error("invalid relation multiplicity");
+            emit(row,count);
             return true;
         });
         for(const auto& [key,acc]:groups) {

@@ -9,6 +9,52 @@ from unittest import mock
 
 
 class SQLPackageTests(unittest.TestCase):
+    def test_primary_key_join_tracks_pending_rows_and_weighted_matches(self):
+        from refpot.sql import Database
+
+        for mode in ("modular", "overlay"):
+            with self.subTest(mode=mode), Database(mode=mode) as db:
+                e = db.execute
+                e("CREATE TABLE a (id INTEGER PRIMARY KEY, k INTEGER NOT NULL)")
+                e("CREATE TABLE b (id INTEGER PRIMARY KEY, v INTEGER NOT NULL)")
+                with db.transaction():
+                    for i in range(24):
+                        e("INSERT INTO a VALUES (?, ?)", (i, i % 3 - 1))
+                        e("INSERT INTO b VALUES (?, ?)", (i, i + 5))
+                e("CREATE MATERIALIZED VIEW p AS SELECT k FROM a WHERE id >= 0")
+                join = " FROM p AS x JOIN b AS y ON y.id = x.k"
+                query = "SELECT x.k, y.v" + join + " ORDER BY x.k"
+                saved = e(query)
+                e("BEGIN")
+                e("DELETE FROM b WHERE id=0")
+                e("INSERT INTO b VALUES (-1, 9)")
+                e("UPDATE b SET v=7 WHERE id=1")
+                self.assertEqual(e(query).rows, ((-1, 9),) * 8 + ((1, 7),) * 8)
+                self.assertEqual(e("SELECT COUNT(*), SUM(y.v)" + join).rows, ((16, 128),))
+                e("ROLLBACK")
+                self.assertEqual(saved.rows, ((0, 5),) * 8 + ((1, 6),) * 8)
+                self.assertEqual(e(query).rows, saved.rows)
+
+    def test_primary_key_join_charges_visible_pairs_before_limit(self):
+        from refpot.sql import Database, SQLError
+
+        with Database() as db:
+            e = db.execute
+            e("CREATE TABLE a (id INTEGER PRIMARY KEY, k INTEGER NOT NULL)")
+            e("CREATE TABLE b (id INTEGER PRIMARY KEY)")
+            with db.transaction():
+                for i in range(1000):
+                    e("INSERT INTO a VALUES (?, 1)", (i,))
+                    e("INSERT INTO b VALUES (?)", (i,))
+            join = " FROM a AS x JOIN b AS y ON x.k=y.id"
+            with self.assertRaisesRegex(SQLError, "query work budget exceeded"):
+                e("SELECT COUNT(*)" + join)
+            e("BEGIN")
+            e("DELETE FROM b WHERE id=999")
+            self.assertEqual(e("SELECT COUNT(*)" + join).rows, ((1000,),))
+            with self.assertRaisesRegex(SQLError, "query work budget exceeded"):
+                e("SELECT x.id" + join + " LIMIT 1")
+
     def test_join_reads_borrow_inputs_but_own_weighted_results(self):
         from refpot.sql import Database
 

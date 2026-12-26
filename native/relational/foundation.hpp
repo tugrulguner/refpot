@@ -896,6 +896,9 @@ public:
         }
     }
     bool has_prepared() const noexcept { return static_cast<bool>(active_); }
+    std::size_t source_count(const std::string& name) const {
+        return (active_?active_->row_counts:row_counts_).at(index_.at(name));
+    }
     bool has_leading_key(const std::string& name) const {
         const auto& d=defs_.at(index_.at(name));
         if(d.op=="source"||d.op=="group")return true;

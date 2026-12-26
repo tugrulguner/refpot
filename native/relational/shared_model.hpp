@@ -109,6 +109,9 @@ public:
         return model_->bag(target);
     }
     template<class F>void scan(const std::string& name,bool candidate,F fn) const{model_->scan(plan_.logical_to_physical.at(name),candidate,std::move(fn));}
+    std::size_t source_count(const std::string& name) const {
+        return model_->source_count(plan_.logical_to_physical.at(name));
+    }
     bool has_leading_key(const std::string& name) const {
         return model_->has_leading_key(plan_.logical_to_physical.at(name));
     }

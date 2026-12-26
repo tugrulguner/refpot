@@ -68,7 +68,19 @@ class Database {
     struct Absence {std::size_t table=0,outer_key=0,inner_key=0;};
     using Predicate=relational::BoundPredicate;
     mutable std::uint64_t predicate_bindings_=0, predicate_tests_=0;
-    struct Budget {std::size_t visits=0;void step(){if(++visits>1000000)throw std::runtime_error("query work budget exceeded");}};
+    struct Budget {
+        static constexpr std::size_t limit=1000000;
+        std::size_t visits=0;
+        void step(){if(++visits>limit)throw std::runtime_error("query work budget exceeded");}
+        bool charge_pairs(std::size_t pairs,I multiplicity) {
+            // A primary key matches at most once. Reserve room for every copy
+            // emit might produce; emit itself still charges actual output rows.
+            if(pairs>limit-visits||static_cast<std::uint64_t>(multiplicity)>limit-visits-pairs)
+                return false;
+            visits+=pairs;
+            return true;
+        }
+    };
     std::size_t row_limit_;
     foundation::Mode mode_=foundation::Mode::Overlay;
     std::vector<Table> tables_;
@@ -247,8 +259,7 @@ private:
                    std::size_t right,Budget& budget,Emit& emit) const {
         if(left>=inner.offset)std::swap(left,right);
         right-=inner.offset;
-        scan(outer.table,[&](const Row& a,I ac) {
-            budget.step();if(ac<=0)throw std::logic_error("invalid relation multiplicity");
+        auto scan_pairs=[&](const Row& a,I ac) {
             scan(inner.table,[&](const Row& b,I bc) {
                 // Charge nonmatches too: the query limit counts examined pairs.
                 budget.step();if(bc<=0)throw std::logic_error("invalid relation multiplicity");
@@ -256,6 +267,26 @@ private:
                     emit(JoinedRow{a,b},foundation::detail::checked(static_cast<__int128>(ac)*bc));
                 return true;
             });
+        };
+        const auto& table=tables_[inner.table];
+        if(right==0&&!table.derived) {
+            const auto count=model_->source_count(table.name);
+            if(count>=16) {
+                scan(outer.table,[&](const Row& a,I ac) {
+                    budget.step();if(ac<=0)throw std::logic_error("invalid relation multiplicity");
+                    // Near the limit, keep the exact exception order of the scan.
+                    if(!budget.charge_pairs(count,ac))scan_pairs(a,ac);
+                    else model_->scan_key(table.name,a[left],[&](const Row& b,I) {
+                        emit(JoinedRow{a,b},ac);
+                    });
+                    return true;
+                });
+                return;
+            }
+        }
+        scan(outer.table,[&](const Row& a,I ac) {
+            budget.step();if(ac<=0)throw std::logic_error("invalid relation multiplicity");
+            scan_pairs(a,ac);
             return true;
         });
     }

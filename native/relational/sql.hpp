@@ -606,13 +606,35 @@ private:
         struct Accumulator {I count=0;std::vector<relational::Aggregate> sums;};
         std::map<I,Accumulator> groups;
         std::set<I> excluded;
-        if(absence)scan(absence->table,[&](const Row& row,I multiplicity) {
+        const Table* keyed=nullptr;
+        if(absence&&absence->inner_key==0) {
+            const auto& inner=tables_[absence->table];
+            const auto& outer=tables_[sources[0].table];
+            if(!inner.derived&&!outer.derived) {
+                const auto size=model_->source_count(inner.name);
+                // Dense probes can cost more than building the exclusion set.
+                if(model_->source_count(outer.name)<size/4) {
+                    // Preserve the original inner scan charge even for an empty outer.
+                    if(size>Budget::limit)throw std::runtime_error("query work budget exceeded");
+                    budget.visits=size;
+                    keyed=&inner;
+                }
+            }
+        }
+        if(absence&&!keyed)scan(absence->table,[&](const Row& row,I multiplicity) {
             budget.step();if(multiplicity<=0)throw std::logic_error("invalid relation multiplicity");
             excluded.insert(row[absence->inner_key]);return true;
         });
         if(aggregate&&!group)groups.emplace(0,Accumulator{0,std::vector<relational::Aggregate>(items.size())});
         auto emit=[&](const auto& row,I multiplicity) {
-            if(absence&&excluded.count(row[absence->outer_key]))return;
+            if(absence) {
+                const auto value=row[absence->outer_key];
+                if(keyed) {
+                    bool found=false;
+                    model_->scan_key(keyed->name,value,[&](const Row&,I){found=true;});
+                    if(found)return;
+                } else if(excluded.count(value))return;
+            }
             if(!matches(row,where))return;
             if(aggregate||group) {
                 I key=group?row[*group]:0;

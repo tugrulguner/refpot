@@ -9,6 +9,47 @@ from unittest import mock
 
 
 class SQLPackageTests(unittest.TestCase):
+    def test_ordered_limit_keeps_encounter_order_across_cutoff_ties(self):
+        from refpot.sql import Database
+
+        for mode in ("modular", "overlay"):
+            with self.subTest(mode=mode), Database(mode=mode) as db:
+                e = db.execute
+                e("CREATE TABLE a (id INTEGER PRIMARY KEY, p INTEGER NOT NULL, g INTEGER NOT NULL)")
+                rows = [(i, i % 4, i % 3) for i in range(96)]
+                with db.transaction():
+                    for row in reversed(rows):
+                        e("INSERT INTO a VALUES (?, ?, ?)", row)
+                query = "SELECT id, p AS priority, g FROM a WHERE g >= ? ORDER BY priority DESC, g ASC LIMIT ?"
+                for minimum in (0, 2, 3):
+                    expected = sorted(
+                        (r for r in rows if r[2] >= minimum), key=lambda r: (-r[1], r[2])
+                    )
+                    for k in (0, 1, 10, 64, 65):
+                        self.assertEqual(e(query, (minimum, k)).rows, tuple(expected[:k]))
+
+    def test_ordered_limit_tracks_pending_rows_and_owns_results(self):
+        from refpot.sql import Database
+
+        for mode in ("modular", "overlay"):
+            with self.subTest(mode=mode), Database(mode=mode) as db:
+                e = db.execute
+                e("CREATE TABLE a (id INTEGER PRIMARY KEY, p INTEGER NOT NULL)")
+                with db.transaction():
+                    for i in range(64):
+                        e("INSERT INTO a VALUES (?, ?)", (i, i))
+                query = "SELECT id, p FROM a ORDER BY p DESC LIMIT 2"
+                saved = e(query)
+                e("BEGIN")
+                e("DELETE FROM a WHERE id = 63")
+                self.assertEqual(e(query).rows, ((62, 62), (61, 61)))
+                e("INSERT INTO a VALUES (-1, 62)")
+                pending = e(query)
+                e("ROLLBACK")
+                self.assertEqual(e(query).rows, saved.rows)
+            self.assertEqual(saved.rows, ((63, 63), (62, 62)))
+            self.assertEqual(pending.rows, ((-1, 62), (62, 62)))
+
     def test_sparse_absence_tracks_pending_keys_and_rollback(self):
         from refpot.sql import Database
 

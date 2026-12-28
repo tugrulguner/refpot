@@ -1,6 +1,7 @@
 #pragma once
 #include "shared_model.hpp"
 #include "persistence.hpp"
+#include <algorithm>
 #include <charconv>
 #include <functional>
 #include <limits>
@@ -375,6 +376,50 @@ private:
         }
         reuse_index_.swap(next);reuse_revision_=catalog_revision_;
     }
+    void ordered_prefix(std::size_t source,const std::vector<Item>& items,
+                        const std::vector<Predicate>& where,
+                        const std::vector<std::pair<std::size_t,bool>>& order,
+                        std::size_t limit,Result& result) const {
+        // The original stable sort keeps encounter order across cutoff ties.
+        struct Entry {std::vector<std::optional<I>> values;std::size_t ordinal;};
+        auto earlier=[&](const Entry& a,const Entry& b) {
+            for(const auto& [column,desc]:order) {
+                const auto x=*a.values[column],y=*b.values[column];
+                if(x!=y)return desc?x>y:x<y;
+            }
+            return a.ordinal<b.ordinal;
+        };
+        Budget budget;
+        std::size_t matched=0;
+        std::vector<Entry> best;
+        best.reserve(limit);
+        Entry scratch{};
+        scan(source,[&](const Row& row,I count) {
+            budget.step();
+            if(count<=0)throw std::logic_error("invalid relation multiplicity");
+            if(!matches(row,where))return true;
+            if(static_cast<std::uint64_t>(count)>100000-matched)throw std::runtime_error("result limit exceeded");
+            for(I n=0;n<count;++n) {
+                budget.step();
+                const auto ordinal=matched++;
+                if(!limit)continue;
+                scratch.ordinal=ordinal;
+                scratch.values.clear();
+                for(const auto& item:items)scratch.values.emplace_back(row[item.column]);
+                if(best.size()<limit)best.push_back(std::move(scratch));
+                else {
+                    if(!earlier(scratch,best.front()))continue;
+                    std::pop_heap(best.begin(),best.end(),earlier);
+                    std::swap(scratch,best.back());
+                }
+                std::push_heap(best.begin(),best.end(),earlier);
+            }
+            return true;
+        });
+        std::sort_heap(best.begin(),best.end(),earlier);
+        result.rows.reserve(best.size());
+        for(auto& entry:best)result.rows.push_back(std::move(entry.values));
+    }
     Result select(syntax::Parser& p,bool explain,const std::string& view="",bool alter=false) {
         std::vector<Item> items;
         bool star=p.match("*");
@@ -602,6 +647,11 @@ private:
             ?point_key(sources[0].table,where):std::nullopt;
         if(key)result.plan.replace(0,4,"KEY_LOOKUP");
         if(explain)return result;
+        if(limit&&*limit<=64&&!order.empty()&&!joined&&!absence&&!aggregate&&!group&&!key&&
+           !tables_[sources[0].table].derived&&model_->source_count(tables_[sources[0].table].name)>=64) {
+            ordered_prefix(sources[0].table,items,where,order,*limit,result);
+            return result;
+        }
         Budget budget;
         struct Accumulator {I count=0;std::vector<relational::Aggregate> sums;};
         std::map<I,Accumulator> groups;

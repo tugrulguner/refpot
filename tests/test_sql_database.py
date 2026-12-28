@@ -9,6 +9,38 @@ from unittest import mock
 
 
 class SQLPackageTests(unittest.TestCase):
+    def test_sparse_absence_tracks_pending_keys_and_rollback(self):
+        from refpot.sql import Database
+
+        for mode in ("modular", "overlay"):
+            with self.subTest(mode=mode), Database(mode=mode) as db:
+                e = db.execute
+                e("CREATE TABLE a (id INTEGER PRIMARY KEY, k INTEGER NOT NULL)")
+                e("CREATE TABLE b (id INTEGER PRIMARY KEY, v INTEGER NOT NULL)")
+                with db.transaction():
+                    for i in range(64):
+                        e("INSERT INTO b VALUES (?, ?)", (i, i // 2))
+                query = (
+                    "SELECT x.id FROM a AS x WHERE NOT EXISTS (SELECT 1 FROM b AS y WHERE x.k=y.id)"
+                )
+                self.assertEqual(e(query).rows, ())
+                for i, key in enumerate((-1, 0, -1, 63)):
+                    e("INSERT INTO a VALUES (?, ?)", (i, key))
+                saved = e(query)
+                self.assertEqual(e(query.replace("y.id", "y.v")).rows, ((0,), (2,), (3,)))
+                e("BEGIN")
+                e("DELETE FROM b WHERE id=0")
+                e("INSERT INTO b VALUES (-1, 0)")
+                self.assertEqual(e(query).rows, ((1,),))
+                e("DELETE FROM b WHERE id >= 16")
+                self.assertEqual(e(query).rows, ((1,), (3,)))
+                e("ROLLBACK")
+                self.assertEqual(saved.rows, ((0,), (2,)))
+                self.assertEqual(e(query).rows, saved.rows)
+                with db.transaction():
+                    e("INSERT INTO b VALUES (-1, 0)")
+                self.assertEqual(e(query).rows, ())
+
     def test_primary_key_join_tracks_pending_rows_and_weighted_matches(self):
         from refpot.sql import Database
 

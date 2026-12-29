@@ -676,6 +676,9 @@ private:
             excluded.insert(row[absence->inner_key]);return true;
         });
         if(aggregate&&!group)groups.emplace(0,Accumulator{0,std::vector<relational::Aggregate>(items.size())});
+        const bool capped=limit&&order.empty()&&!joined&&!absence&&!aggregate&&!group&&!key&&
+                          !tables_[sources[0].table].derived;
+        std::size_t matched=0;
         auto emit=[&](const auto& row,I multiplicity) {
             if(absence) {
                 const auto value=row[absence->outer_key];
@@ -693,12 +696,15 @@ private:
                 it->second.count=foundation::detail::checked(static_cast<__int128>(it->second.count)+multiplicity);
                 for(std::size_t j=0;j<items.size();++j)if(items[j].kind=="sum")it->second.sums[j].add(row[items[j].column],multiplicity);
             }else {
-                if(multiplicity<0||static_cast<std::uint64_t>(multiplicity)>100000-result.rows.size())throw std::runtime_error("result limit exceeded");
+                // LIMIT bounds owned projections, not admission or logical work.
+                if(multiplicity<0||static_cast<std::uint64_t>(multiplicity)>100000-matched)throw std::runtime_error("result limit exceeded");
+                matched+=static_cast<std::size_t>(multiplicity);
                 // Fill the first owned result directly. Additional copies of a
                 // weighted row use its index, never a reference across growth.
                 const auto first=result.rows.size();
                 for(I n=0;n<multiplicity;++n) {
                     budget.step();
+                    if(capped&&result.rows.size()>=*limit)continue;
                     if(n)result.rows.push_back(result.rows[first]);
                     else {
                         auto& projected=result.rows.emplace_back();

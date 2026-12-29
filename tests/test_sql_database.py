@@ -9,6 +9,44 @@ from unittest import mock
 
 
 class SQLPackageTests(unittest.TestCase):
+    def test_unordered_limit_filters_before_taking_the_prefix(self):
+        from refpot.sql import Database
+
+        for mode in ("modular", "overlay"):
+            with self.subTest(mode=mode), Database(mode=mode) as db:
+                e = db.execute
+                e("CREATE TABLE a (id INTEGER PRIMARY KEY, p INTEGER NOT NULL)")
+                with db.transaction():
+                    for i in reversed(range(128)):
+                        e("INSERT INTO a VALUES (?, ?)", (i, i // 8))
+                query = "SELECT p AS priority, id, p FROM a WHERE p >= ?"
+                for threshold in (0, 14, 16):
+                    full = e(query, (threshold,))
+                    for k in (0, 1, 10, 64, 128, 100000):
+                        result = e(query + " LIMIT ?", (threshold, k))
+                        self.assertEqual(result.rows, full.rows[:k])
+                        self.assertEqual(result.columns, full.columns)
+
+    def test_unordered_limit_owns_pending_rows_across_rollback_and_close(self):
+        from refpot.sql import Database
+
+        for mode in ("modular", "overlay"):
+            with self.subTest(mode=mode), Database(mode=mode) as db:
+                e = db.execute
+                e("CREATE TABLE a (id INTEGER PRIMARY KEY)")
+                with db.transaction():
+                    for i in range(100):
+                        e("INSERT INTO a VALUES (?)", (i,))
+                query = "SELECT id FROM a LIMIT 2"
+                saved = e(query)
+                e("BEGIN")
+                e("DELETE FROM a WHERE id < 98")
+                pending = e(query)
+                e("ROLLBACK")
+                self.assertEqual(e(query).rows, saved.rows)
+            self.assertEqual(saved.rows, ((0,), (1,)))
+            self.assertEqual(pending.rows, ((98,), (99,)))
+
     def test_ordered_limit_keeps_encounter_order_across_cutoff_ties(self):
         from refpot.sql import Database
 

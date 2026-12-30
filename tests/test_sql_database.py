@@ -9,6 +9,33 @@ from unittest import mock
 
 
 class SQLPackageTests(unittest.TestCase):
+    def test_guarded_key_lookup_keeps_every_predicate(self):
+        from refpot.sql import Database
+
+        for mode in ("modular", "overlay"):
+            with self.subTest(mode=mode), Database(mode=mode) as db:
+                e = db.execute
+                e("CREATE TABLE a (id INTEGER PRIMARY KEY, account INTEGER NOT NULL)")
+                e("INSERT INTO a VALUES (7, 19)")
+                e("INSERT INTO a VALUES (19, 7)")
+                query = "SELECT * FROM a WHERE id = ? AND account = ?"
+                reverse = "SELECT * FROM a WHERE account = ? AND id = ?"
+                for sql, args in ((query, (7, 19)), (reverse, (19, 7))):
+                    self.assertEqual(e(sql, args, explain=True).plan, "KEY_LOOKUP a FILTER")
+                    self.assertEqual(e(sql, args).rows, ((7, 19),))
+                self.assertEqual(e(query, (19, 7)).rows, ((19, 7),))
+                self.assertEqual(e(query, (7, 7)).rows, ())
+                self.assertEqual(e(query, (8, 19)).rows, ())
+                self.assertEqual(e("SELECT * FROM a WHERE id = 7 AND id = 19").rows, ())
+                self.assertEqual(e("SELECT * FROM a WHERE id = account AND id = 7").rows, ())
+                e("BEGIN")
+                e("UPDATE a SET account = 7 WHERE id = 7")
+                self.assertEqual(e(query, (7, 19)).rows, ())
+                self.assertEqual(e(query, (7, 7)).rows, ((7, 7),))
+                e("ROLLBACK")
+                self.assertEqual(e(query, (7, 19)).rows, ((7, 19),))
+                self.assertEqual(e(query, (7, 7)).rows, ())
+
     def test_count_star_tracks_visible_rows_across_rollback_and_reopen(self):
         from refpot.sql import Database
 

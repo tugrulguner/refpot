@@ -235,12 +235,14 @@ private:
         throw std::invalid_argument("unknown table: "+name);
     }
     template<class F> void scan(std::size_t n,F fn)const {model_->scan(tables_[n].name,model_->has_prepared(),fn);}
-    std::optional<I> point_key(std::size_t n,const std::vector<Predicate>& where) const {
-        if(where.size()!=1)return std::nullopt;
-        const auto& p=where.front();
-        if(p.column!=0||p.right_column||p.operation!=relational::Comparison::Equal)return std::nullopt;
-        if(tables_[n].derived&&!model_->has_leading_key(tables_[n].name))return std::nullopt;
-        return p.value;
+    std::optional<I> point_key(std::size_t n,const std::vector<Predicate>& where,bool guarded=false) const {
+        if(where.size()!=1&&(!guarded||tables_[n].derived))return std::nullopt;
+        for(const auto& p:where) {
+            if(p.column!=0||p.right_column||p.operation!=relational::Comparison::Equal)continue;
+            if(tables_[n].derived&&!model_->has_leading_key(tables_[n].name))return std::nullopt;
+            return p.value;
+        }
+        return std::nullopt;
     }
     template<class F>void scan_bound(std::size_t n,std::optional<I> key,F fn) const {
         if(key)model_->scan_key(tables_[n].name,*key,std::move(fn));
@@ -644,7 +646,7 @@ private:
             }
         }
         const auto key=(!joined&&!absence&&!aggregate&&!group&&!authorized_relations_)
-            ?point_key(sources[0].table,where):std::nullopt;
+            ?point_key(sources[0].table,where,true):std::nullopt;
         if(key)result.plan.replace(0,4,"KEY_LOOKUP");
         if(explain)return result;
         if(limit&&*limit<=64&&!order.empty()&&!joined&&!absence&&!aggregate&&!group&&!key&&
@@ -653,6 +655,14 @@ private:
             return result;
         }
         Budget budget;
+        // The key narrows traversal only. Charge the original base scan and
+        // leave every predicate (including conflicting keys) for matches().
+        const bool guarded=key&&where.size()>1;
+        if(guarded) {
+            const auto size=model_->source_count(tables_[sources[0].table].name);
+            if(size>Budget::limit)throw std::runtime_error("query work budget exceeded");
+            budget.visits=size;
+        }
         if(aggregate&&!group&&!joined&&where.empty()&&order.empty()&&items.size()==1&&
            items[0].kind=="count"&&!tables_[sources[0].table].derived) {
             // Base rows have unit multiplicity. Charge the full logical scan,
@@ -726,7 +736,8 @@ private:
         };
         if(joined)scan_join(sources[0],sources[1],left,right,budget,emit);
         else scan_bound(sources[0].table,key,[&](const Row& row,I count) {
-            budget.step();if(count<=0)throw std::logic_error("invalid relation multiplicity");
+            if(!guarded)budget.step();
+            if(count<=0)throw std::logic_error("invalid relation multiplicity");
             emit(row,count);
             return true;
         });

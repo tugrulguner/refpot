@@ -9,6 +9,42 @@ from unittest import mock
 
 
 class SQLPackageTests(unittest.TestCase):
+    def test_count_star_tracks_visible_rows_across_rollback_and_reopen(self):
+        from refpot.sql import Database
+
+        for mode in ("modular", "overlay"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as root:
+                path = str(Path(root) / "counts")
+                query = "SELECT COUNT(*) AS total FROM a"
+                with Database(path, mode=mode) as db:
+                    e = db.execute
+                    e("CREATE TABLE b (id INTEGER PRIMARY KEY)")
+                    e("INSERT INTO b VALUES (1)")
+                    e("CREATE TABLE a (id INTEGER PRIMARY KEY, p INTEGER NOT NULL)")
+                    self.assertEqual(e(query).rows, ((0,),))
+                    e("BEGIN")
+                    e("INSERT INTO a VALUES (1, 7)")
+                    e("INSERT INTO a VALUES (2, 7)")
+                    pending = e(query)
+                    e("DELETE FROM a WHERE id = 1")
+                    self.assertEqual(e(query).rows, ((1,),))
+                    e("ROLLBACK")
+                    self.assertEqual(e(query).rows, ((0,),))
+                    self.assertEqual(pending.columns, ("total",))
+                    self.assertEqual(pending.rows, ((2,),))
+                    with db.transaction():
+                        for i in range(8):
+                            e("INSERT INTO a VALUES (?, ?)", (i, i % 2))
+                    self.assertEqual(e(query + " LIMIT ?", (0,)).rows, ())
+                    self.assertEqual(e(query + " LIMIT ?", (1,)).rows, ((8,),))
+                    self.assertEqual(e(query + " WHERE p = 1").rows, ((4,),))
+                    self.assertEqual(e("SELECT COUNT(*) FROM b").rows, ((1,),))
+                with Database(path, mode=mode) as db:
+                    self.assertEqual(db.execute(query).rows, ((8,),))
+                    db.checkpoint()
+                with Database(path, mode=mode) as db:
+                    self.assertEqual(db.execute(query).rows, ((8,),))
+
     def test_unordered_limit_filters_before_taking_the_prefix(self):
         from refpot.sql import Database
 

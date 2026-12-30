@@ -653,6 +653,16 @@ private:
             return result;
         }
         Budget budget;
+        if(aggregate&&!group&&!joined&&where.empty()&&order.empty()&&items.size()==1&&
+           items[0].kind=="count"&&!tables_[sources[0].table].derived) {
+            // Base rows have unit multiplicity. Charge the full logical scan,
+            // but read its transaction-visible size without visiting each row.
+            const auto size=model_->source_count(tables_[sources[0].table].name);
+            if(size>Budget::limit)throw std::runtime_error("query work budget exceeded");
+            budget.visits=size;
+            if(!limit||*limit)result.rows.push_back({static_cast<I>(size)});
+            return result;
+        }
         struct Accumulator {I count=0;std::vector<relational::Aggregate> sums;};
         std::map<I,Accumulator> groups;
         std::set<I> excluded;

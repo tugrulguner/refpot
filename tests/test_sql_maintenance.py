@@ -8,6 +8,35 @@ from refpot.sql import Database, SQLError
 
 
 class MaintainedSQLTests(unittest.TestCase):
+    def test_unchanged_update_counts_matches_without_copying_the_source(self):
+        for mode in ("modular", "overlay"):
+            with self.subTest(mode=mode), Database(mode=mode) as db:
+                q = db.execute
+                q("CREATE TABLE items (id INTEGER PRIMARY KEY, v INTEGER NOT NULL)")
+                q("INSERT INTO items VALUES (1, 3)")
+                q("INSERT INTO items VALUES (2, 3)")
+                q("CREATE MATERIALIZED VIEW vals AS SELECT v FROM items")
+                before = db.stats()
+                q("BEGIN")
+                self.assertEqual(q("UPDATE items SET v=3").affected, 2)
+                after = db.stats()
+                self.assertEqual(
+                    after["full_bag_copied_entries"], before["full_bag_copied_entries"]
+                )
+                for key in ("statement_mutations", "source_mutation_applications"):
+                    self.assertEqual(after[key] - before[key], 2)
+                q("UPDATE items SET v=4 WHERE id=1")
+                self.assertEqual(q("UPDATE items SET v=4").affected, 2)
+                self.assertEqual(q("SELECT * FROM vals").rows, ((4,), (4,)))
+                q("ROLLBACK")
+                self.assertEqual(q("SELECT * FROM vals").rows, ((3,), (3,)))
+                q("BEGIN")
+                q("UPDATE items SET v=4 WHERE id=1")
+                q("UPDATE items SET v=4 WHERE id=1")
+                q("COMMIT")
+                self.assertEqual(q("SELECT * FROM items ORDER BY id").rows, ((1, 4), (2, 3)))
+                self.assertEqual(q("SELECT * FROM vals ORDER BY v").rows, ((3,), (4,)))
+
     def test_modular_replacement_skips_discarded_join_rows(self):
         with Database(mode="modular") as db:
             q = db.execute

@@ -196,6 +196,13 @@ class Model {
             const Row* old=source_row(c,m.table,key);
             if (m.op=="insert" && old) throw std::invalid_argument("duplicate source primary key");
             if (m.op!="insert" && !old) throw std::invalid_argument("missing source primary key");
+            // Count the matched mutation, but avoid retracting and reinserting
+            // the same visible tuple. Keep the source in append routing even
+            // when the statement has no net effects.
+            if (old && writing && *old == m.row) {
+                if (statement_delta) statement_delta->try_emplace(m.table);
+                continue;
+            }
             // Copy before editing delta: old may point at a delta node about to disappear.
             Row previous;
             if (old) { previous=*old; ++c.stats.source_lookup_row_copies; }

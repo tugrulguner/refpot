@@ -1,6 +1,7 @@
 """Whole-model reopen through the public Python SQL interface."""
 
 import os
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -242,3 +243,31 @@ def test_fork_cannot_use_inherited_persistent_owner(tmp_path):
         db.execute("INSERT INTO t VALUES (1)")
     with Database(path) as reopened:
         assert reopened.execute("SELECT * FROM t").rows == ((1,),)
+
+
+def test_sql_checksums_match_ieee_crc32(tmp_path):
+    path = tmp_path / "checksums.db"
+
+    def check_record(record, magic):
+        assert record[:8] == magic
+        size = int.from_bytes(record[36:40], "little")
+        assert record[44:48] == zlib.crc32(record[:44]).to_bytes(4, "little")
+        payload = record[48 : 48 + size]
+        assert len(payload) == size
+        checksum = zlib.crc32(payload).to_bytes(4, "little")
+        assert record[40:44] == checksum
+        return 48 + size, checksum
+
+    with Database(path) as db:
+        db.execute("CREATE TABLE items (id INTEGER PRIMARY KEY)")
+        db.execute("INSERT INTO items VALUES (1)")
+        wal = (tmp_path / "checksums.db.wal").read_bytes()
+        assert wal
+        while wal:
+            end, checksum = check_record(wal, b"RPSQLW01")
+            assert wal[end : end + 4] == checksum
+            wal = wal[end + 4 :]
+        db.checkpoint()
+        snapshot = path.read_bytes()
+        end, _ = check_record(snapshot, b"RPSQLS01")
+        assert end == len(snapshot)

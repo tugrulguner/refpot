@@ -1,5 +1,9 @@
 #pragma once
 
+#if defined(__aarch64__) && defined(__ARM_FEATURE_CRC32) && defined(__AARCH64EL__)
+#include <arm_acle.h>
+#endif
+
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -70,7 +74,32 @@ class Store {
   static constexpr std::size_t frame_overhead(){return frame_header_size()+4;}
   std::string path_,wal_path_,lock_path_,parent_path_;int lock_fd_,wal_fd_;pid_t pid_;std::uint64_t seq_;std::size_t wal_size_;bool poisoned_,has_snapshot_;std::array<unsigned char,16> id_{};Bytes snapshot_;std::vector<Bytes> records_;
   static void io_error(const char* s){throw std::runtime_error(std::string(s)+": "+std::strerror(errno));}
-  static std::uint32_t crc32(const unsigned char*p,std::size_t n)noexcept{std::uint32_t c=0xffffffffU;for(std::size_t i=0;i<n;++i){c^=p[i];for(int k=0;k<8;++k)c=(c>>1U)^(0xedb88320U&(0U-(c&1U)));}return ~c;}
+  static std::uint32_t crc32(const unsigned char* p, std::size_t n) noexcept {
+    std::uint32_t c = 0xffffffffU;
+#if defined(__aarch64__) && defined(__ARM_FEATURE_CRC32) && defined(__AARCH64EL__)
+    // IEEE CRC32, not CRC32C. Feed bytes in file order, even at unaligned offsets.
+    while (n >= 8) {
+      std::uint64_t word;
+      std::memcpy(&word, p, sizeof word);
+      c = __crc32d(c, word);
+      p += 8;
+      n -= 8;
+    }
+    for (std::size_t i = 0; i < n; ++i) c = __crc32b(c, p[i]);
+#else
+    static constexpr auto table = [] {
+      std::array<std::uint32_t, 256> entries{};
+      for (std::uint32_t i = 0; i < entries.size(); ++i) {
+        auto v = i;
+        for (int k = 0; k < 8; ++k) v = (v >> 1U) ^ ((v & 1U) ? 0xedb88320U : 0U);
+        entries[i] = v;
+      }
+      return entries;
+    }();
+    for (std::size_t i = 0; i < n; ++i) c = (c >> 8U) ^ table[(c ^ p[i]) & 255U];
+#endif
+    return ~c;
+  }
   static void put32(Bytes&b,std::size_t o,std::uint32_t v){for(unsigned i=0;i<4;++i)b[o+i]=static_cast<unsigned char>(v>>(8U*i));}
   static void put64(Bytes&b,std::size_t o,std::uint64_t v){for(unsigned i=0;i<8;++i)b[o+i]=static_cast<unsigned char>(v>>(8U*i));}
   static std::uint32_t get32(const unsigned char*p){std::uint32_t v=0;for(unsigned i=0;i<4;++i)v|=std::uint32_t(p[i])<<(8U*i);return v;}
@@ -88,10 +117,10 @@ class Store {
     wal_fd_=::open(wal_path_.c_str(),O_RDWR|O_CREAT|O_CLOEXEC|O_NOFOLLOW,0600);if(wal_fd_<0)io_error("open WAL");struct stat s{};if(::fstat(wal_fd_,&s)<0||!S_ISREG(s.st_mode)||s.st_nlink!=1){close_fds();throw std::runtime_error("invalid WAL file");}if(!wal_existed)sync_directory();}
   void random_identity(){int fd=::open("/dev/urandom",O_RDONLY|O_CLOEXEC);if(fd<0)io_error("open random source");std::size_t n=0;while(n<id_.size()){ssize_t r=::read(fd,id_.data()+n,id_.size()-n);if(r<0&&errno==EINTR)continue;if(r<=0){::close(fd);io_error("read random source");}n+=static_cast<std::size_t>(r);}::close(fd);}
   Bytes make_snapshot(const Bytes&p,std::uint64_t s)const{Bytes b(snap_header_size()+p.size(),0);std::memcpy(b.data(),"RPSQLS01",8);put32(b,8,1);std::memcpy(b.data()+12,id_.data(),16);put64(b,28,s);put32(b,36,static_cast<std::uint32_t>(p.size()));put32(b,40,crc32(p.data(),p.size()));put32(b,44,crc32(b.data(),44));std::copy(p.begin(),p.end(),b.begin()+48);return b;}
-  Bytes make_frame(const Bytes&p,std::uint64_t s)const{Bytes b(frame_overhead()+p.size(),0);std::memcpy(b.data(),"RPSQLW01",8);put32(b,8,1);std::memcpy(b.data()+12,id_.data(),16);put64(b,28,s);put32(b,36,static_cast<std::uint32_t>(p.size()));put32(b,40,crc32(p.data(),p.size()));put32(b,44,crc32(b.data(),44));std::copy(p.begin(),p.end(),b.begin()+48);put32(b,48+p.size(),crc32(p.data(),p.size()));return b;}
+  Bytes make_frame(const Bytes&p,std::uint64_t s)const{Bytes b(frame_overhead()+p.size(),0);std::memcpy(b.data(),"RPSQLW01",8);put32(b,8,1);std::memcpy(b.data()+12,id_.data(),16);put64(b,28,s);put32(b,36,static_cast<std::uint32_t>(p.size()));const auto checksum=crc32(p.data(),p.size());put32(b,40,checksum);put32(b,44,crc32(b.data(),44));std::copy(p.begin(),p.end(),b.begin()+48);put32(b,48+p.size(),checksum);return b;}
   void read_snapshot(int fd){struct stat s{};if(::fstat(fd,&s)<0)io_error("stat snapshot");if(s.st_size<48||s.st_size>static_cast<off_t>(max_payload+48))throw std::runtime_error("invalid snapshot size");Bytes b(static_cast<std::size_t>(s.st_size));read_exact(fd,b.data(),b.size());if(std::memcmp(b.data(),"RPSQLS01",8)||get32(b.data()+8)!=1||get32(b.data()+44)!=crc32(b.data(),44))throw std::runtime_error("corrupt snapshot header");auto n=get32(b.data()+36);if(n>max_payload||b.size()!=48+n||get32(b.data()+40)!=crc32(b.data()+48,n))throw std::runtime_error("corrupt snapshot payload");std::copy(b.begin()+12,b.begin()+28,id_.begin());seq_=get64(b.data()+28);snapshot_.assign(b.begin()+48,b.end());}
   void recover(){struct stat s{};if(::fstat(wal_fd_,&s)<0)io_error("stat WAL");if(s.st_size<0||s.st_size>static_cast<off_t>(max_wal))throw std::runtime_error("WAL capacity exceeded");wal_size_=static_cast<std::size_t>(s.st_size);Bytes b(wal_size_);if(!b.empty()){if(::lseek(wal_fd_,0,SEEK_SET)<0)io_error("seek WAL");read_exact(wal_fd_,b.data(),b.size());}
-    std::size_t off=0,valid=0;const std::uint64_t snapshot_sequence=seq_;std::uint64_t previous=0;bool have_id=has_snapshot_;while(off<b.size()){std::size_t remain=b.size()-off;if(remain<48)break;const auto*h=b.data()+off;if(std::memcmp(h,"RPSQLW01",8)||get32(h+8)!=1||get32(h+44)!=crc32(h,44))throw std::runtime_error("corrupt WAL frame header");auto n=get32(h+36);if(n>max_payload)throw std::runtime_error("WAL payload bound exceeded");std::size_t total=frame_overhead()+n;if(remain<total)break;if(get32(h+40)!=crc32(h+48,n)||get32(h+48+n)!=crc32(h+48,n))throw std::runtime_error("corrupt WAL payload");if(!have_id){std::copy(h+12,h+28,id_.begin());have_id=true;}else if(std::memcmp(h+12,id_.data(),16))throw std::runtime_error("wrong store identity in WAL");auto seq=get64(h+28);if(!seq||seq<=previous||(previous&&seq!=previous+1))throw std::runtime_error("invalid WAL sequence");if(!previous&&snapshot_sequence!=std::numeric_limits<std::uint64_t>::max()&&seq>snapshot_sequence+1)throw std::runtime_error("WAL sequence gap");previous=seq;if(seq>snapshot_sequence){if(seq!=seq_+1)throw std::runtime_error("WAL sequence gap");records_.emplace_back(h+48,h+48+n);seq_=seq;}valid=off+total;off=valid;}
+    std::size_t off=0,valid=0;const std::uint64_t snapshot_sequence=seq_;std::uint64_t previous=0;bool have_id=has_snapshot_;while(off<b.size()){std::size_t remain=b.size()-off;if(remain<48)break;const auto*h=b.data()+off;if(std::memcmp(h,"RPSQLW01",8)||get32(h+8)!=1||get32(h+44)!=crc32(h,44))throw std::runtime_error("corrupt WAL frame header");auto n=get32(h+36);if(n>max_payload)throw std::runtime_error("WAL payload bound exceeded");std::size_t total=frame_overhead()+n;if(remain<total)break;const auto checksum=crc32(h+48,n);if(get32(h+40)!=checksum||get32(h+48+n)!=checksum)throw std::runtime_error("corrupt WAL payload");if(!have_id){std::copy(h+12,h+28,id_.begin());have_id=true;}else if(std::memcmp(h+12,id_.data(),16))throw std::runtime_error("wrong store identity in WAL");auto seq=get64(h+28);if(!seq||seq<=previous||(previous&&seq!=previous+1))throw std::runtime_error("invalid WAL sequence");if(!previous&&snapshot_sequence!=std::numeric_limits<std::uint64_t>::max()&&seq>snapshot_sequence+1)throw std::runtime_error("WAL sequence gap");previous=seq;if(seq>snapshot_sequence){if(seq!=seq_+1)throw std::runtime_error("WAL sequence gap");records_.emplace_back(h+48,h+48+n);seq_=seq;}valid=off+total;off=valid;}
     if(!have_id)random_identity();if(valid<b.size()){int tr;do{tr=::ftruncate(wal_fd_,static_cast<off_t>(valid));}while(tr<0&&errno==EINTR);if(tr<0)io_error("truncate interrupted WAL");sync_fd(wal_fd_,"sync repaired WAL");wal_size_=valid;}if(::lseek(wal_fd_,0,SEEK_END)<0)io_error("seek WAL end");}
   void sync_directory()const{int fd=::open(parent_path_.c_str(),O_RDONLY|O_CLOEXEC);if(fd<0)io_error("open parent directory");try{sync_fd(fd,"sync parent directory");}catch(...){::close(fd);throw;}if(::close(fd)<0)io_error("close parent directory");}
 };
